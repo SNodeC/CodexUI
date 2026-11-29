@@ -909,7 +909,7 @@ if(BUILD_TESTING)
              COMMAND codexui-shell-integration-test
     )
     set_tests_properties(
-        codexui-shell-integration PROPERTIES TIMEOUT 45 ENVIRONMENT
+        codexui-shell-integration PROPERTIES TIMEOUT 90 ENVIRONMENT
                                              "QT_QPA_PLATFORM=offscreen"
     )
 

@@ -22,7 +22,6 @@
 #include <qchar.h>
 #include <qfiledevice.h>
 #include <qiodevice.h>
-#include <qjsonparseerror.h>
 #include <qjsonvalue.h>
 #include <qminmax.h>
 #include <qnamespace.h>

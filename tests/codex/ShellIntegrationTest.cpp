@@ -6501,11 +6501,14 @@ void saturatedInteractionRetainsAuthoredInput(Configuration &configuration) {
     auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
     if (!dialog)
       return;
-    const auto edits = dialog->findChildren<QLineEdit *>();
+    const auto edits = dialog->findChildren<QPlainTextEdit *>();
     auto *buttons = dialog->findChild<QDialogButtonBox *>();
     if (edits.size() == 1 && buttons) {
-      edits.front()->setText(exact);
+      edits.front()->setPlainText(exact);
       buttons->button(QDialogButtonBox::Ok)->click();
+    } else {
+      require(false, "the saturated request opens its multiline answer editor");
+      dialog->reject();
     }
   });
   review->click();
@@ -6526,11 +6529,14 @@ void saturatedInteractionRetainsAuthoredInput(Configuration &configuration) {
     auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
     if (!dialog)
       return;
-    const auto edits = dialog->findChildren<QLineEdit *>();
+    const auto edits = dialog->findChildren<QPlainTextEdit *>();
     auto *buttons = dialog->findChild<QDialogButtonBox *>();
-    prefilled = edits.size() == 1 && edits.front()->text() == exact;
-    if (buttons)
+    prefilled = edits.size() == 1 && edits.front()->toPlainText() == exact;
+    if (prefilled && buttons) {
       buttons->button(QDialogButtonBox::Ok)->click();
+    } else {
+      dialog->reject();
+    }
   });
   review->click();
   const std::vector<QtToWorkerMessage> admitted = takeQtMessages(channels);
