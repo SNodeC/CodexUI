@@ -2856,13 +2856,10 @@ void threadSwitchStagesTheCompleteReplacement(Configuration &configuration) {
     return labels.empty() ? QString{} : labels.front()->text();
   };
   require(spinUntil([&] {
-            return loading && loading->isVisible() &&
-                   loading->accessibleName() ==
-                       QStringLiteral("Conversation unavailable") &&
-                   notice && notice->isVisible() &&
-                   noticeText() ==
-                       QStringLiteral("Conversation data could not be "
-                                      "presented; select Reload to retry.");
+              return loading && loading->isVisible() && loading->accessibleName() == QStringLiteral("Conversation unavailable") && notice &&
+                     notice->isVisible() &&
+                     noticeText() == QStringLiteral("Conversation data could not be "
+                                                    "presented; select Reload to retry.");
           }),
           "terminal snapshot rejection stops Busy state, keeps the outgoing "
           "frame covered, and exposes one failure notice");
@@ -3101,8 +3098,13 @@ void threadSwitchPreservesNestedInspectorPaging(Configuration &configuration) {
     }
     return false;
   };
-  if (rows)
-    rows->verticalScrollBar()->setValue(rows->verticalScrollBar()->maximum());
+  require(spinUntil([&] {
+              return rows && visibleStep(QStringLiteral("A step 0")) && rows->verticalScrollBar()->maximum() > 0;
+          }),
+          "the old Plan page has rendered its scroll range before scrolling");
+  if (rows) {
+      rows->verticalScrollBar()->setValue(rows->verticalScrollBar()->maximum());
+  }
   require(spinUntil([&] { return visibleStep(QStringLiteral("A step 179")); }),
           "thread A reaches its paginated final Plan row");
   require(pane && pane->rowRequest(ui::InspectorProjection::Plan).first > 0,
@@ -4843,6 +4845,9 @@ void projectGapResizingUsesTheRealShell(Configuration& configuration) {
             if (ready) {
                 tree->expandAll();
                 spin();
+                // Rows can arrive before the outer splitter handles its layout
+                // request. Measure the settled shell, before starting the drag.
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
                 auto* upper = threadItem(tree, projectPrefix + "0");
                 auto* below = threadItem(tree, projectPrefix + "1");
                 const QRect original = tree->visualItemRect(upper);
@@ -5686,21 +5691,28 @@ void contendedUserSelectionKeepsTheLatestVisibleRow(
     if (threadPane)
       break;
   }
-  const auto visible =
-      threadPane ? threadPane->visiblySelectedThread() : std::nullopt;
-  const std::vector<QtToWorkerMessage> actions = takeQtMessages(channels);
   std::size_t firstHydrates = 0;
   std::size_t secondHydrates = 0;
-  for (const QtToWorkerMessage &message : actions) {
-    const auto *action = std::get_if<NodeAction>(&message);
-    if (!action || action->kind != NodeActionKind::Hydrate)
-      continue;
-    firstHydrates += action->target == first;
-    secondHydrates += action->target == second;
+  const bool latestSelection = spinUntil([&] {
+      for (const QtToWorkerMessage& message : takeQtMessages(channels)) {
+          const auto* action = std::get_if<NodeAction>(&message);
+          if (action && action->kind == NodeActionKind::Hydrate) {
+              firstHydrates += action->target == first;
+              secondHydrates += action->target == second;
+          }
+      }
+      const auto visible = threadPane ? threadPane->visiblySelectedThread() : std::nullopt;
+      return first && second && visible && visible->target == second && list->currentItem() == threadItem(list, "selection-b") &&
+             firstHydrates == 0 && secondHydrates == 1;
+  });
+  if (!latestSelection) {
+      const auto visible = threadPane ? threadPane->visiblySelectedThread() : std::nullopt;
+      std::cerr << "SELECTION_FACTS firstHydrates=" << firstHydrates << " secondHydrates=" << secondHydrates
+                << " firstLive=" << static_cast<bool>(first) << " secondLive=" << static_cast<bool>(second)
+                << " visibleSecond=" << (visible && visible->target == second)
+                << " currentSecond=" << (list->currentItem() == threadItem(list, "selection-b")) << '\n';
   }
-  require(first && second && visible && visible->target == second &&
-              list->currentItem() == threadItem(list, "selection-b") &&
-              firstHydrates == 0 && secondHydrates == 1,
+  require(latestSelection,
           "an older contended selection retry cannot replace the newer "
           "visible exact selection");
 }
@@ -5787,8 +5799,9 @@ void secondNewThreadIsGuardedWhileCreationIsInFlight(
       shell.findChild<QTimer *>(QStringLiteral("optimisticThreadAnimation"));
   require(threadItem(list, localThreadId) == stableDraft,
           "graph-owned creation failure replaced its thread row");
-  require(threadAccessibleText(list, stableDraft, QAccessible::Description)
-              .contains(QStringLiteral("failed")),
+  require(spinUntil([&] {
+              return threadAccessibleText(list, stableDraft, QAccessible::Description).contains(QStringLiteral("failed"));
+          }),
           "graph-owned creation failure was not exposed accessibly");
   require(animation && !animation->isActive(),
           "graph-owned creation failure did not stop pending feedback");
@@ -5989,11 +6002,13 @@ void createdThreadSelectionSurvivesRescan(
         require(create.has_value(), "creation rescan dispatches one typed create action");
         if (create) {
             auto admitted = worker.admitFirstPrompt(std::move(*create));
-            spin(60);
             require(admitted.command.has_value(), "creation rescan admits one worker creation");
             if (admitted.command) {
                 const auto temporaryId = admitted.command->thread->id().canonical;
-                require(view->presentedThreadId() == temporaryId, "the worker-local conversation is selected before promotion");
+                require(spinUntil([&] {
+                            return view->presentedThreadId() == temporaryId;
+                        }),
+                        "the worker-local conversation is selected before promotion");
                 if (navigateAway) {
                     require(selectThread(list, "other-selection"), "the user deliberately navigates away after local admission");
                 }
@@ -8091,33 +8106,49 @@ void turnRemovalConfirmationTargetsTheCapturedTurn(Configuration& configuration)
     static_cast<void>(takeQtMessages(channels));
     for (int mode = 0; mode < 3; ++mode) {
         auto* button = shell.findChild<QToolButton*>(QStringLiteral("turnMenuButton"));
-        QTimer::singleShot(0, &shell, [&, mode] {
-            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-            require(menu && menu->actions().size() == 4, "turn fork menu opens");
-            if (mode != 0) {
-                QTimer::singleShot(0, &shell, [&, mode] {
-                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-                    require(dialog && dialog->windowTitle() == "Fork with options", "turn fork reuses the options dialog");
-                    if (dialog) {
-                        if (mode == 1) {
-                            dialog->reject();
-                        } else {
-                            for (auto* input : dialog->findChildren<QLineEdit*>()) {
-                                if (input->placeholderText() == "App-server directory path") {
-                                    input->setText("/turn-fork-workspace");
+        const int callerLoopLevel = QThread::currentThread()->loopLevel();
+        QTimer menuDriver(&shell), dialogDriver(&shell);
+        menuDriver.setInterval(1);
+        dialogDriver.setInterval(1);
+        QObject::connect(&menuDriver, &QTimer::timeout, &shell, [&, mode] {
+            if (QThread::currentThread()->loopLevel() > callerLoopLevel) {
+                menuDriver.stop();
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                require(menu && menu->actions().size() == 4, "turn fork menu opens");
+                if (mode != 0) {
+                    QObject::connect(&dialogDriver, &QTimer::timeout, &shell, [&, mode] {
+                        if (QThread::currentThread()->loopLevel() > callerLoopLevel && QApplication::activeModalWidget()) {
+                            dialogDriver.stop();
+                            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                            require(dialog && dialog->windowTitle() == "Fork with options", "turn fork reuses the options dialog");
+                            if (dialog) {
+                                if (mode == 1) {
+                                    dialog->reject();
+                                } else {
+                                    for (auto* input : dialog->findChildren<QLineEdit*>()) {
+                                        if (input->placeholderText() == "App-server directory path") {
+                                            input->setText("/turn-fork-workspace");
+                                        }
+                                    }
+                                    dialog->accept();
                                 }
                             }
-                            dialog->accept();
                         }
+                    });
+                    dialogDriver.start();
+                }
+                if (menu) {
+                    menu->setActiveAction(menu->actions().at(mode == 0 ? 0 : 1));
+                    QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QApplication::sendEvent(menu, &activate);
+                    require(!menu->isVisible(), "turn fork activation closes its popup");
+                    if (menu->isVisible()) {
+                        menu->close();
                     }
-                });
-            }
-            if (menu) {
-                menu->setActiveAction(menu->actions().at(mode == 0 ? 0 : 1));
-                QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-                QApplication::sendEvent(menu, &activate);
+                }
             }
         });
+        menuDriver.start();
         if (button) {
             button->click();
         }
@@ -8147,58 +8178,75 @@ void turnRemovalConfirmationTargetsTheCapturedTurn(Configuration& configuration)
         auto* button = shell.findChild<QToolButton*>(QStringLiteral("turnMenuButton"));
         bool confirmationSeen = false;
         if (button) {
-            QTimer::singleShot(0, &shell, [&, scenario] {
-                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-                require(menu && menu->actions().size() == 4 && menu->actions().at(0)->text() == "Quick fork from here" &&
-                            menu->actions().at(1)->text() == "Fork from here with options…" && menu->actions().at(2)->isSeparator() &&
-                            menu->actions().back()->text() == "Remove this turn and all later turns…" &&
-                            menu->actions().back()->isEnabled(),
-                        "turn menu exposes both fork modes above a divider and eligible removal");
-                const QString evidence = qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR");
-                if (menu && scenario <= 1 && !evidence.isEmpty()) {
-                    const QString suffix = QString::number(scenario) + QStringLiteral("-dpr-") + qEnvironmentVariable("QT_SCALE_FACTOR") +
-                                           QStringLiteral(".png");
-                    shell.grab().save(evidence + QStringLiteral("/turn-shell-") + suffix);
-                    menu->grab().save(evidence + QStringLiteral("/turn-menu-") + suffix);
-                    menu->actions().back()->setEnabled(false);
-                    menu->grab().save(evidence + QStringLiteral("/turn-menu-disabled-") + suffix);
-                    menu->actions().back()->setEnabled(true);
-                }
-                QTimer::singleShot(0, &shell, [&, scenario] {
-                    auto* confirmation = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                    confirmationSeen = confirmation && confirmation->windowTitle() == "Remove conversation history?" &&
-                                       confirmation->text().contains("File changes and commands already performed will not be undone.") &&
-                                       confirmation->defaultButton()->text() == "Cancel";
-                    require(confirmationSeen, "confirmation discloses inclusive scope and defaults to Cancel");
+            const int callerLoopLevel = QThread::currentThread()->loopLevel();
+            QTimer menuDriver(&shell), confirmationDriver(&shell);
+            menuDriver.setInterval(1);
+            confirmationDriver.setInterval(1);
+            QObject::connect(&menuDriver, &QTimer::timeout, &shell, [&, scenario] {
+                if (QThread::currentThread()->loopLevel() > callerLoopLevel) {
+                    menuDriver.stop();
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    require(menu && menu->actions().size() == 4 && menu->actions().at(0)->text() == "Quick fork from here" &&
+                                menu->actions().at(1)->text() == "Fork from here with options…" && menu->actions().at(2)->isSeparator() &&
+                                menu->actions().back()->text() == "Remove this turn and all later turns…" &&
+                                menu->actions().back()->isEnabled(),
+                            "turn menu exposes both fork modes above a divider and eligible removal");
                     const QString evidence = qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR");
-                    if (confirmationSeen && scenario <= 1 && !evidence.isEmpty()) {
-                        confirmation->grab().save(evidence + QStringLiteral("/turn-removal-confirmation-") + QString::number(scenario) +
-                                                  QStringLiteral("-dpr-") + qEnvironmentVariable("QT_SCALE_FACTOR") +
-                                                  QStringLiteral(".png"));
+                    if (menu && scenario <= 1 && !evidence.isEmpty()) {
+                        const QString suffix = QString::number(scenario) + QStringLiteral("-dpr-") +
+                                               qEnvironmentVariable("QT_SCALE_FACTOR") + QStringLiteral(".png");
+                        shell.grab().save(evidence + QStringLiteral("/turn-shell-") + suffix);
+                        menu->grab().save(evidence + QStringLiteral("/turn-menu-") + suffix);
+                        menu->actions().back()->setEnabled(false);
+                        menu->grab().save(evidence + QStringLiteral("/turn-menu-disabled-") + suffix);
+                        menu->actions().back()->setEnabled(true);
                     }
-                    if (confirmation) {
-                        if (scenario == 2) {
-                            require(selectThread(list, "other-menu-thread"),
-                                    "selection can change while confirmation retains its original target");
-                        } else if (scenario == 3) {
-                            static_cast<void>(worker.bridgeState("test-controller", "observer", "other", 1, "ready"));
-                        } else if (scenario == 4) {
-                            static_cast<void>(
-                                worker.apply({DecodedMessageKind::ServerNotification, "thread/deleted", {}, {{"threadId", "turn-menu"}}}));
-                        }
-                        for (auto* action : confirmation->buttons()) {
-                            if (action->text() == (scenario == 0 ? "Cancel" : "Remove turns")) {
-                                action->click();
+                    QObject::connect(&confirmationDriver, &QTimer::timeout, &shell, [&, scenario] {
+                        if (QThread::currentThread()->loopLevel() > callerLoopLevel && QApplication::activeModalWidget()) {
+                            confirmationDriver.stop();
+                            auto* confirmation = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                            confirmationSeen =
+                                confirmation && confirmation->windowTitle() == "Remove conversation history?" &&
+                                confirmation->text().contains("File changes and commands already performed will not be undone.") &&
+                                confirmation->defaultButton()->text() == "Cancel";
+                            require(confirmationSeen, "confirmation discloses inclusive scope and defaults to Cancel");
+                            const QString evidence = qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR");
+                            if (confirmationSeen && scenario <= 1 && !evidence.isEmpty()) {
+                                confirmation->grab().save(evidence + QStringLiteral("/turn-removal-confirmation-") +
+                                                          QString::number(scenario) + QStringLiteral("-dpr-") +
+                                                          qEnvironmentVariable("QT_SCALE_FACTOR") + QStringLiteral(".png"));
+                            }
+                            if (confirmation) {
+                                if (scenario == 2) {
+                                    require(selectThread(list, "other-menu-thread"),
+                                            "selection can change while confirmation retains its original target");
+                                } else if (scenario == 3) {
+                                    static_cast<void>(worker.bridgeState("test-controller", "observer", "other", 1, "ready"));
+                                } else if (scenario == 4) {
+                                    static_cast<void>(worker.apply(
+                                        {DecodedMessageKind::ServerNotification, "thread/deleted", {}, {{"threadId", "turn-menu"}}}));
+                                }
+                                for (auto* action : confirmation->buttons()) {
+                                    if (action->text() == (scenario == 0 ? "Cancel" : "Remove turns")) {
+                                        action->click();
+                                    }
+                                }
                             }
                         }
+                    });
+                    confirmationDriver.start();
+                    if (menu) {
+                        QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                        menu->setActiveAction(menu->actions().back());
+                        QApplication::sendEvent(menu, &activate);
+                        require(!menu->isVisible(), "turn removal activation closes its popup");
+                        if (menu->isVisible()) {
+                            menu->close();
+                        }
                     }
-                });
-                if (menu) {
-                    QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-                    menu->setActiveAction(menu->actions().back());
-                    QApplication::sendEvent(menu, &activate);
                 }
             });
+            menuDriver.start();
             button->click();
         }
         const auto messages = takeQtMessages(channels);
@@ -8241,9 +8289,12 @@ int main(int argc, char **argv) {
 
   using namespace codexui::codex;
   const bool scrollOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SUBMIT_SCROLL_ONLY");
-  const bool inspectionOnly =
-      scrollOnly || qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") || qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY");
-  if (qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY")) {
+  const bool selectionOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SELECTION_ONLY");
+  const bool inspectionOnly = scrollOnly || selectionOnly || qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") ||
+                              qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY");
+  if (selectionOnly) {
+      contendedUserSelectionKeepsTheLatestVisibleRow(*configuration);
+  } else if (qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY")) {
       inspectorCatalogRefreshUsesTheExistingWorker(*configuration);
       mcpDismissalDoesNotAuthorCancellation();
       mcpReviewClosesWithItsAuthoritativeRequest(*configuration);
