@@ -564,9 +564,10 @@ namespace codexui::codex::ui {
                     const std::string phase = scalarTextFromValue(valueMember(state, "phase"));
                     const bool asynchronous = exactStringFromValue(valueMember(state, "delivery")) == "async";
                     const auto* questions = valueMember(state, "questions");
+                    const bool cleared = questions && questions->asArray() && questions->asArray()->empty();
                     result.payload = AgentMessageData{
                         withTruncationNotice(nodegraph::messageText(state), graphOmittedTextBytes(state, "text"), "Codex response", true),
-                        asynchronous && phase == "final_answer" ? "partial_answer" : phase,
+                        asynchronous && !cleared && phase == "final_answer" ? "partial_answer" : phase,
                         asynchronous && questions ? PendingRequestPolicy::asyncQuestionRequest(jsonFromValue(*questions)) : nullptr};
                     break;
                 }
