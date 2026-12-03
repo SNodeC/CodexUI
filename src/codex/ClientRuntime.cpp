@@ -1382,7 +1382,7 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                                   {},                                                                                                      \
                                   {}}));                                                                                                   \
     constexpr std::string_view appliedMethod = codex::generated::server_notifications::OperationName::method;                              \
-    if constexpr (appliedMethod == "thread/closed") {                                                                                      \
+    if constexpr (appliedMethod == "thread/closed" || appliedMethod == "thread/status/changed") {                                          \
         if (resumeAfterClose) {                                                                                                            \
             resumeAfterClose(jsonString(notification.getPayload(), "threadId"));                                                           \
         }                                                                                                                                  \

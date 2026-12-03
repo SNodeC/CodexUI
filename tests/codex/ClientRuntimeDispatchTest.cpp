@@ -1365,7 +1365,11 @@ namespace codexui::codex {
 
         void subscriptionsPreserveHistoryAndWaitForClosure(UnixBridge& bridge, RunningRuntime& runtime) {
             std::ifstream input(std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/thread-subscriptions.json");
-            const auto fixtures = nlohmann::json::parse(input);
+            auto fixtures = nlohmann::json::parse(input);
+            fixtures.at("cases").push_back({{"name", "unloaded status after acknowledgement"},
+                                             {"status", "unsubscribed"},
+                                             {"unloadViaStatus", true},
+                                             {"options", {{"developerInstructions", "Revised instructions"}}}});
             unsigned serial = 0;
             for (const auto& scenario : fixtures.at("cases")) {
                 const std::string id = "subscription-fixture-" + std::to_string(++serial);
@@ -1434,7 +1438,13 @@ namespace codexui::codex {
                 if (materialized && !scenario.value("closeBeforeAck", false) && scenario.value("status", "") != "notLoaded" &&
                     scenario.value("failure", "") != "unsubscribe") {
                     expect(!bridge.receiveAppServer(40ms), "acknowledgement alone cannot resume the thread");
-                    expect(bridge.appServerNotification("thread/closed", {{"threadId", id}}), "server confirms actual unloading");
+                    if (scenario.value("unloadViaStatus", false)) {
+                        expect(bridge.appServerNotification("thread/status/changed",
+                                                            {{"threadId", id}, {"status", {{"type", "notLoaded"}}}}),
+                               "status notification confirms unloading without thread/closed");
+                    } else {
+                        expect(bridge.appServerNotification("thread/closed", {{"threadId", id}}), "server confirms actual unloading");
+                    }
                 }
                 const bool shouldResume = materialized && !scenario.value("cancelBeforeAck", false) &&
                                           !scenario.value("cancelAfterAck", false) && scenario.value("failure", "") != "unsubscribe";
@@ -1450,6 +1460,12 @@ namespace codexui::codex {
                     expect(resume && resume->value("method", "") == "thread/resume" && resume->at("params") == parameters,
                            "resume preserves exact authored replacements and omits unrelated settings");
                     if (resume) {
+                        if (scenario.value("unloadViaStatus", false)) {
+                            expect(bridge.appServerNotification("thread/status/changed",
+                                                                {{"threadId", id}, {"status", {{"type", "notLoaded"}}}}),
+                                   "duplicate unloaded status reaches a pending resume");
+                            expect(!bridge.receiveAppServer(40ms), "duplicate unloaded status does not send another resume");
+                        }
                         if (scenario.value("failure", "") == "resume") {
                             expect(bridge.replyError(*resume, -32000, "resume rejected"), "resume failure is delivered");
                         } else {
