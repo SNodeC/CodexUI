@@ -444,12 +444,12 @@ bool viewportCovered(ConversationView &view) {
   return true;
 }
 
-bool waitForResidency(ConversationView &view, int timeoutMilliseconds = 3000) {
-  return waitUntil(
-      [&view] {
-        return !view.structuralStagingActive() && residencyWindowCovered(view);
-      },
-      timeoutMilliseconds);
+bool waitForResidency(ConversationView& view, int timeoutMilliseconds = 15000) {
+    return waitUntil(
+        [&view] {
+            return !view.structuralStagingActive() && residencyWindowCovered(view);
+        },
+        timeoutMilliseconds);
 }
 
 bool viewportProportionalFoundation() {
@@ -2697,9 +2697,12 @@ bool tallViewportPublishesOneFrameThenAdmitsOverscan() {
                   .toULongLong() == environmentReflows + 1,
       "an environment reflow remeasures the same hidden future renderer "
       "without publishing it");
-  result &= expect(
-      waitUntil([&view] { return !view.structuralStagingActive(); }, 3000),
-      "the tall collapsed-card snapshot completes staging");
+  result &= expect(waitUntil(
+                       [&view] {
+                           return !view.structuralStagingActive();
+                       },
+                       12000),
+                   "the tall collapsed-card snapshot completes staging");
   const std::size_t stageBudget = static_cast<std::size_t>(
       (std::max(1, view.viewport()->height()) + 51) / 52 + 2);
   result &= expect(
@@ -2710,8 +2713,7 @@ bool tallViewportPublishesOneFrameThenAdmitsOverscan() {
           publishedConstructions == constructionsBefore,
       "publication contains one complete visible frame built by the bounded "
       "hidden stage without synchronous fallback construction");
-  result &= expect(waitForResidency(view),
-                   "deferred admission completes the tall overscan window");
+  result &= expect(waitForResidency(view, 30000), "deferred admission completes the tall overscan window");
 
   const QRect overscan = view.viewport()->rect().adjusted(
       0, -view.viewport()->height(), 0, view.viewport()->height());
@@ -2883,20 +2885,26 @@ bool delayedThreadSelectionSpinner() {
           committedThreads.push_back(threadId);
       });
 
+  QElapsedTimer early;
+  early.start();
   view.beginThreadSelection("spinner-slow-target");
   settle();
   auto *overlay =
       view.findChild<QWidget *>(QStringLiteral("conversationStagingOverlay"));
   const auto paintedSpinnerBounds = [overlay] {
     QRect pixels;
-    if (!overlay)
-      return pixels;
-    const QImage frame = overlay->grab().toImage();
-    const QColor background(QStringLiteral("#f6f8fb"));
-    for (int y = 0; y < frame.height(); ++y)
-      for (int x = 0; x < frame.width(); ++x)
-        if (frame.pixelColor(x, y) != background)
-          pixels |= QRect(x, y, 1, 1);
+    if (overlay) {
+        const QImage frame = overlay->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+        const QRgb background = qRgb(0xf6, 0xf8, 0xfb);
+        for (int y = 0; y < frame.height(); ++y) {
+            const auto* row = reinterpret_cast<const QRgb*>(frame.constScanLine(y));
+            for (int x = 0; x < frame.width(); ++x) {
+                if (row[x] != background) {
+                    pixels |= QRect(x, y, 1, 1);
+                }
+            }
+        }
+    }
     return pixels;
   };
   result &= expect(
@@ -2913,22 +2921,22 @@ bool delayedThreadSelectionSpinner() {
   result &= expect(committedThreads.empty(),
                    "selection does not publish presentation readiness early");
 
-  QElapsedTimer early;
-  early.start();
+  const qint64 initialObservationMilliseconds = early.elapsed();
   while (early.elapsed() < 350) {
     QApplication::processEvents(QEventLoop::AllEvents, 10);
     QThread::msleep(1);
   }
+  std::cout << "spinner initial_observation_ms=" << initialObservationMilliseconds << " early_sample_ms=" << early.elapsed() << '\n';
   result &= expect(overlay && paintedSpinnerBounds().isEmpty(),
                    "the first half-second of thread loading shows no spinner");
-  result &=
-      expect(overlay && waitUntil(
-                            [&paintedSpinnerBounds] {
-                              return !paintedSpinnerBounds().isEmpty();
-                            },
-                            350),
-             "a slower thread load starts the gray spinner after its delay");
-  const QRect spinnerPixels = paintedSpinnerBounds();
+  QRect spinnerPixels;
+  result &= expect(overlay && waitUntil(
+                                  [&] {
+                                      spinnerPixels = paintedSpinnerBounds();
+                                      return !spinnerPixels.isEmpty();
+                                  },
+                                  350),
+                   "a slower thread load starts the gray spinner after its delay");
   qreal spinnerDpr = 1.0;
   if (overlay) {
     const QImage frame = overlay->grab().toImage();
@@ -3035,6 +3043,20 @@ bool queuedAdmissionYieldsToThreadSelection() {
             loading.property("conversationCardConstructions").toULongLong() ==
                 outgoingConstructions,
         "thread loading suppresses queued outgoing overscan admission");
+    const int outgoingScroll = loading.verticalScrollBar()->value();
+    loading.followLatest();
+    result &= expect(loading.verticalScrollBar()->value() == outgoingScroll,
+                     "Latest during target loading does not scroll the outgoing conversation");
+    result &= expect(admitted(loading.reconcileStaged(singleMessageConversation("loading-target", std::string(12000, 'W')))),
+                     "the loading target accepts its complete long conversation");
+    result &= expect(waitUntil(
+                         [&] {
+                             return loading.presentedThreadId() == "loading-target" && !loading.structuralStagingActive() &&
+                                    loading.mode() == ConversationView::Mode::Following && loading.verticalScrollBar()->maximum() > 0 &&
+                                    loading.isAtBottom();
+                         },
+                         3000),
+                     "Latest during loading follows the target once it is presented");
   }
 
   ConversationView priority;

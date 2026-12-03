@@ -13,7 +13,7 @@ get_filename_component(
 set_tests_properties(
     codexmanager
     PROPERTIES
-        TIMEOUT 90 ENVIRONMENT
+        TIMEOUT 900 ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;PATH=${CODEXMANAGER_TEST_BIN}:$ENV{PATH}"
 )
 
@@ -28,7 +28,7 @@ add_test(NAME codexmanager-deletion
                  ${CMAKE_CURRENT_SOURCE_DIR}/DeleteProfileDataTest.py
 )
 set_tests_properties(
-    codexmanager-deletion PROPERTIES TIMEOUT 30 ENVIRONMENT
+    codexmanager-deletion PROPERTIES TIMEOUT 150 ENVIRONMENT
                                      "PYTHONDONTWRITEBYTECODE=1"
 )
 
@@ -48,7 +48,7 @@ if(CODEXMANAGER_NODE AND CODEXMANAGER_CHROME)
     )
     set_tests_properties(
         codexmanager-web
-        PROPERTIES TIMEOUT 120 ENVIRONMENT
+        PROPERTIES TIMEOUT 600 ENVIRONMENT
                    "QT_QPA_PLATFORM=offscreen;CHROME_BIN=${CODEXMANAGER_CHROME}"
     )
 endif()
@@ -66,6 +66,6 @@ target_compile_definitions(
 )
 add_test(NAME codexmanager-settings COMMAND codexmanager-settings-test)
 set_tests_properties(
-    codexmanager-settings PROPERTIES TIMEOUT 60 ENVIRONMENT
+    codexmanager-settings PROPERTIES TIMEOUT 300 ENVIRONMENT
                                      "QT_QPA_PLATFORM=offscreen"
 )

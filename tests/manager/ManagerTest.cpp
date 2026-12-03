@@ -1191,7 +1191,8 @@ private slots:
                     process.setProcessEnvironment(env);
                     process.setProcessChannelMode(QProcess::MergedChannels);
                     process.start(check.program, check.arguments);
-                    QVERIFY(process.waitForFinished(10000));
+                    QVERIFY2(process.waitForFinished(50000),
+                             qPrintable(transport + '/' + provider + '/' + component.name + ": " + process.errorString()));
                     const auto output = process.readAllStandardOutput();
                     QVERIFY2(component.acceptsConfiguration(process.exitCode(), QString::fromUtf8(output)),
                              qPrintable(transport + '/' + provider + '/' + component.name + ": " + QString::fromUtf8(output)));

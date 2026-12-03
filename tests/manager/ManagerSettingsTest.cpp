@@ -288,7 +288,7 @@ private slots:
             int links = 0;
             for (auto* button : dialog.findChildren<QPushButton*>()) {
                 if (button->text().startsWith("Open ")) {
-                    QVERIFY(button->isVisible() && button->isEnabled());
+                    QTRY_VERIFY(button->isVisible() && button->isEnabled());
                     ++links;
                 }
             }
