@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -97,14 +98,36 @@ class ProfileDeletionTest(unittest.TestCase):
 
     def test_live_app_server_blocks_deletion(self):
         # Same process argv/environment boundary, without a real Codex service.
-        process = subprocess.Popen(["codex", "30"], executable="/bin/sleep", env=dict(os.environ, CODEX_HOME=str(self.home)))
+        process = subprocess.Popen(["codex", "-c", "import time; time.sleep(30)", "app-server"],
+                                   executable=sys.executable, env=dict(os.environ, CODEX_HOME=str(self.home)))
         try:
             with self.assertRaises(ValueError):
                 deletion.delete(self.confirmed())
             self.assertTrue((self.home / "data").exists())
         finally:
-            process.terminate()
+            process.kill()
             process.wait()
+        return None
+
+    def test_process_identity_and_home_must_match(self):
+        process = self.root / "1000000000"
+        process.mkdir()
+        (process / "environ").write_bytes(b"CODEX_HOME=" + os.fsencode(self.home) + b"\0")
+        original = Path.iterdir
+        with patch.object(Path, "iterdir", lambda path: iter([process]) if path == Path("/proc") else original(path)):
+            for arguments in ((b"codex", b"30"), (b"python3", b"/opt/bin/codex", b"30"),
+                              (b"runner", b"--child", b"app-server")):
+                with self.subTest(arguments=arguments):
+                    (process / "cmdline").write_bytes(b"\0".join(arguments) + b"\0")
+                    with self.assertRaises(ValueError):
+                        deletion.delete(self.confirmed())
+                    self.assertTrue((self.home / "data").exists())
+            (process / "cmdline").write_bytes(b"sleep\0" + b"30\0")
+            deletion.check_processes(self.spec)
+            (process / "cmdline").write_bytes(b"codex\0app-server\0")
+            (process / "environ").write_bytes(b"CODEX_HOME=" + os.fsencode(self.root / "other") + b"\0")
+            deletion.check_processes(self.spec)
+        return None
 
     def test_partial_failure_retains_recoverable_marker(self):
         (self.home / "nested").mkdir()

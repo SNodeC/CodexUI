@@ -2792,6 +2792,7 @@ bool inspectorResidencyPerformance(std::size_t rowCount) {
   };
   std::size_t maximumPageDemands = 0;
   std::size_t responsesAtSampleStart = 0;
+  constexpr int residencyTimeoutMilliseconds = 6000;
   const auto beginWork = [&] {
     responsesAtSampleStart = data.responseCount;
     work.resetSample();
@@ -2811,38 +2812,37 @@ bool inspectorResidencyPerformance(std::size_t rowCount) {
     if (!view)
       return false;
     view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
-    return waitFor([&] {
-      for (QFrame *row : view->findChildren<QFrame *>(rowName)) {
-        QWidget *label = row->findChild<QWidget *>(labelName);
-        if (label && label->property("text").toString().contains(expected) && !row->isHidden() &&
-            row->geometry().intersects(view->viewport()->rect()))
-          return row->geometry().bottom() >= view->viewport()->height() - 16;
-      }
-      return false;
-    });
+    return waitFor(
+        [&] {
+            for (QFrame* row : view->findChildren<QFrame*>(rowName)) {
+                QWidget* label = row->findChild<QWidget*>(labelName);
+                if (label && label->property("text").toString().contains(expected) && !row->isHidden() &&
+                    row->geometry().intersects(view->viewport()->rect()))
+                    return row->geometry().bottom() >= view->viewport()->height() - 16;
+            }
+            return false;
+        },
+        12000);
   };
   const auto settleResidency = [&] {
     std::size_t stablePasses = 0;
     std::size_t responses = data.responseCount;
     std::size_t constructions = work.constructions;
     std::size_t retirements = work.retirements;
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (stablePasses < 3 && elapsed.elapsed() < 3000) {
-      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-      if (responses == data.responseCount &&
-          constructions == work.constructions &&
-          retirements == work.retirements) {
-        ++stablePasses;
-      } else {
-        responses = data.responseCount;
-        constructions = work.constructions;
-        retirements = work.retirements;
-        stablePasses = 0;
-      }
-    }
-    return stablePasses == 3;
+    return waitFor(
+        [&] {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            if (responses == data.responseCount && constructions == work.constructions && retirements == work.retirements) {
+                ++stablePasses;
+            } else {
+                responses = data.responseCount;
+                constructions = work.constructions;
+                retirements = work.retirements;
+                stablePasses = 0;
+            }
+            return stablePasses >= 3;
+        },
+        residencyTimeoutMilliseconds);
   };
 
   bool result = expect(plan && agents && requests,
@@ -3113,7 +3113,7 @@ bool inspectorResidencyPerformance(std::size_t rowCount) {
           work.rowResizes <= work.constructions * 4 + 256 &&
           documents.measurements <= documents.constructions * 8 + 64 &&
           work.layoutRequests <= work.constructions * 64 + 512 &&
-          work.paints <= work.constructions * 32 + 512 &&
+          work.paintFrames <= work.constructions + 16 &&
           work.maximumRowResizes <= 256 &&
           work.maximumLayoutRequests <= 4096 &&
           work.paintFrames > 0 && work.maximumFramePaints <= 2048,
@@ -3162,6 +3162,36 @@ bool inspectorResidencyPerformance(std::size_t rowCount) {
             << " update_document_measurements=" << updateDocumentMeasurements
             << " update_layout_requests=" << updateLayoutRequests
             << " update_paints=" << updatePaints << '\n';
+  result &= expect(settleResidency(), "Inspector residency settles before repaint-only work");
+  pane.repaint();
+  QCoreApplication::processEvents();
+  recordWork();
+  const std::size_t repaintRowsBefore = work.constructions;
+  const std::size_t repaintRetirementsBefore = work.retirements;
+  const std::size_t repaintDocumentsBefore = documents.constructions;
+  const std::size_t repaintParsesBefore = documents.parseInputs;
+  const std::size_t repaintMutationsBefore = documents.mutations;
+  const std::size_t repaintMeasurementsBefore = documents.measurements;
+  const std::size_t repaintPaintsBefore = work.paints;
+  const std::size_t repaintFramesBefore = work.paintFrames;
+  for (int frame = 0; frame < 64; ++frame) {
+      pane.repaint();
+      QCoreApplication::processEvents();
+  }
+  recordWork();
+  result &= expect(work.constructions == repaintRowsBefore && work.retirements == repaintRetirementsBefore &&
+                       documents.constructions == repaintDocumentsBefore && documents.parseInputs == repaintParsesBefore &&
+                       documents.mutations == repaintMutationsBefore && documents.measurements == repaintMeasurementsBefore,
+                   "repainting settled Inspector reuses rows and documents without parsing or measurement");
+  result &= expect(work.paintFrames > repaintFramesBefore && work.maximumFramePaints <= 2048 &&
+                       work.peakRows <= ui::MaximumInspectorRows + 1 && documents.peakDocuments <= 50 && widgetPeak <= 1328,
+                   "repeated Inspector repaint frames retain the existing frame and residency bounds");
+  std::cout << "Inspector repaint frames=" << work.paintFrames - repaintFramesBefore << " paints=" << work.paints - repaintPaintsBefore
+            << " row_constructions=" << work.constructions - repaintRowsBefore
+            << " document_constructions=" << documents.constructions - repaintDocumentsBefore
+            << " parse_inputs=" << documents.parseInputs - repaintParsesBefore
+            << " measurements=" << documents.measurements - repaintMeasurementsBefore << " max_frame_paints=" << work.maximumFramePaints
+            << '\n';
   qApp->removeEventFilter(&work);
   return result;
 }
@@ -3662,6 +3692,16 @@ bool expandedAgentStateIsBoundedAndExact() {
           filled.retainedKeys.front() == oldestKey && oldestContent &&
           oldestContent->isVisible() && oldestDisclosure,
       "Agent expansion retention is bounded by the paging contract");
+  if (!result) {
+    std::cerr << "Agent expansion setup: pageReady=" << firstPageReady
+              << " frames=" << frames.size()
+              << " retained=" << filled.retainedKeys.size()
+              << " first=" << (filled.retainedKeys.empty()
+                                    ? std::string{}
+                                    : filled.retainedKeys.front())
+              << " oldestVisible=" << (oldestContent && oldestContent->isVisible())
+              << " disclosure=" << (oldestDisclosure != nullptr) << '\n';
+  }
 
   pane.resize(440, 720);
   if (oldestDisclosure)

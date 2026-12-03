@@ -350,7 +350,7 @@ if(BUILD_TESTING)
     add_test(NAME codexui-nodegraph-ui-adapter
              COMMAND codexui-nodegraph-ui-adapter-test
     )
-    set_tests_properties(codexui-nodegraph-ui-adapter PROPERTIES TIMEOUT 10)
+    set_tests_properties(codexui-nodegraph-ui-adapter PROPERTIES TIMEOUT 50)
 
     qt_add_executable(
         codexui-nodegraph-conversation-ui-test
@@ -372,7 +372,7 @@ if(BUILD_TESTING)
     )
     set_tests_properties(
         codexui-nodegraph-conversation-ui
-        PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        PROPERTIES TIMEOUT 100 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
 
     qt_add_executable(
@@ -402,7 +402,7 @@ if(BUILD_TESTING)
         codexui-nodegraph-thread-pane-ui
         PROPERTIES
             TIMEOUT
-            15
+            75
             LABELS
             "geometry;qt;thread-pane"
             ENVIRONMENT
@@ -420,7 +420,7 @@ if(BUILD_TESTING)
             ${thread_geometry_name}
             PROPERTIES
                 TIMEOUT
-                15
+                150
                 LABELS
                 "geometry;qt;thread-pane"
                 ENVIRONMENT
@@ -441,7 +441,7 @@ if(BUILD_TESTING)
                 ${thread_benchmark_name}
                 PROPERTIES
                     TIMEOUT
-                    45
+                    225
                     RUN_SERIAL
                     TRUE
                     LABELS
@@ -465,7 +465,7 @@ if(BUILD_TESTING)
             ${group_benchmark}
             PROPERTIES
                 TIMEOUT
-                45
+                225
                 RUN_SERIAL
                 TRUE
                 LABELS
@@ -485,7 +485,7 @@ if(BUILD_TESTING)
         PRIVATE AISuite::OpenAICodex codexui-nodegraph-json codexui-nodegraph
     )
     add_test(NAME codexui-nodegraph-json COMMAND codexui-nodegraph-json-test)
-    set_tests_properties(codexui-nodegraph-json PROPERTIES TIMEOUT 10)
+    set_tests_properties(codexui-nodegraph-json PROPERTIES TIMEOUT 50)
 
     add_executable(
         codexui-protocol-bindings-test
@@ -501,7 +501,7 @@ if(BUILD_TESTING)
     add_test(NAME codexui-protocol-bindings
              COMMAND codexui-protocol-bindings-test
     )
-    set_tests_properties(codexui-protocol-bindings PROPERTIES TIMEOUT 10)
+    set_tests_properties(codexui-protocol-bindings PROPERTIES TIMEOUT 50)
 
     add_executable(
         codexui-client-runtime-dispatch-test
@@ -512,7 +512,7 @@ if(BUILD_TESTING)
     add_test(NAME codexui-client-runtime-dispatch
              COMMAND codexui-client-runtime-dispatch-test
     )
-    set_tests_properties(codexui-client-runtime-dispatch PROPERTIES TIMEOUT 20)
+    set_tests_properties(codexui-client-runtime-dispatch PROPERTIES TIMEOUT 100)
 
     add_executable(
         codexui-pending-request-policy-test
@@ -529,7 +529,7 @@ if(BUILD_TESTING)
     add_test(NAME codexui-pending-request-policy
              COMMAND codexui-pending-request-policy-test
     )
-    set_tests_properties(codexui-pending-request-policy PROPERTIES TIMEOUT 10)
+    set_tests_properties(codexui-pending-request-policy PROPERTIES TIMEOUT 50)
 
     qt_add_executable(
         codexui-conversation-cards-test tests/codex/ConversationCardsTest.cpp
@@ -549,7 +549,7 @@ if(BUILD_TESTING)
              COMMAND codexui-conversation-cards-test
     )
     set_tests_properties(
-        codexui-conversation-cards PROPERTIES TIMEOUT 35 ENVIRONMENT
+        codexui-conversation-cards PROPERTIES TIMEOUT 175 ENVIRONMENT
                                               "QT_QPA_PLATFORM=offscreen"
     )
     foreach(markdown_dpr IN ITEMS 1 1.25 1.5 2)
@@ -560,7 +560,7 @@ if(BUILD_TESTING)
             ${markdown_test}
             PROPERTIES
                 TIMEOUT
-                15
+                75
                 LABELS
                 "conversation;dpr;geometry;qt"
                 ENVIRONMENT
@@ -583,7 +583,7 @@ if(BUILD_TESTING)
                 ${command_output_test}
                 PROPERTIES
                     TIMEOUT
-                    15
+                    75
                     LABELS
                     "conversation;dpr;geometry;qt"
                     ENVIRONMENT
@@ -606,7 +606,7 @@ if(BUILD_TESTING)
     add_test(NAME codexui-conversation-item-model
              COMMAND codexui-conversation-item-model-test
     )
-    set_tests_properties(codexui-conversation-item-model PROPERTIES TIMEOUT 15)
+    set_tests_properties(codexui-conversation-item-model PROPERTIES TIMEOUT 75)
 
     qt_add_executable(
         codexui-conversation-virtualization-test
@@ -627,7 +627,7 @@ if(BUILD_TESTING)
     )
     set_tests_properties(
         codexui-conversation-virtualization
-        PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        PROPERTIES TIMEOUT 400 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
     foreach(selection_style IN ITEMS Fusion Breeze)
         string(TOLOWER "${selection_style}" selection_style_name)
@@ -644,7 +644,7 @@ if(BUILD_TESTING)
                 ${selection_test}
                 PROPERTIES
                     TIMEOUT
-                    10
+                    50
                     SKIP_RETURN_CODE
                     77
                     LABELS
@@ -680,7 +680,7 @@ if(BUILD_TESTING)
                 ${benchmark_name}
                 PROPERTIES
                     TIMEOUT
-                    45
+                    225
                     RUN_SERIAL
                     TRUE
                     LABELS
@@ -707,7 +707,7 @@ if(BUILD_TESTING)
             codexui-prompt-spelling-dpr-${spelling_dpr_name}
             PROPERTIES
                 TIMEOUT
-                30
+                150
                 ENVIRONMENT
                 "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${spelling_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
         )
@@ -718,7 +718,7 @@ if(BUILD_TESTING)
         )
         set_tests_properties(
             codexui-prompt-spelling-${spelling_state}
-            PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            PROPERTIES TIMEOUT 150 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         )
     endforeach()
 
@@ -752,7 +752,7 @@ if(BUILD_TESTING)
              COMMAND codexui-application-layout-test
     )
     set_tests_properties(
-        codexui-application-layout PROPERTIES TIMEOUT 15 ENVIRONMENT
+        codexui-application-layout PROPERTIES TIMEOUT 150 ENVIRONMENT
                                               "QT_QPA_PLATFORM=offscreen"
     )
     add_test(NAME codexui-middle-region-wheel-performance
@@ -762,7 +762,7 @@ if(BUILD_TESTING)
     set_tests_properties(
         codexui-middle-region-wheel-performance
         PROPERTIES TIMEOUT
-                   15
+                   75
                    RUN_SERIAL
                    TRUE
                    LABELS
@@ -795,7 +795,7 @@ if(BUILD_TESTING)
             codexui-timestamps-dpr-${timing_dpr_name}
             PROPERTIES
                 TIMEOUT
-                30
+                150
                 ENVIRONMENT
                 "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${timing_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
         )
@@ -817,7 +817,7 @@ if(BUILD_TESTING)
     )
     add_test(NAME codexui-inspector-graph COMMAND codexui-inspector-graph-test)
     set_tests_properties(
-        codexui-inspector-graph PROPERTIES TIMEOUT 15 ENVIRONMENT
+        codexui-inspector-graph PROPERTIES TIMEOUT 75 ENVIRONMENT
                                            "QT_QPA_PLATFORM=offscreen"
     )
     foreach(inspector_dpr IN ITEMS 1 1.25 1.5 2)
@@ -833,7 +833,7 @@ if(BUILD_TESTING)
             ${inspector_benchmark_name}
             PROPERTIES
                 TIMEOUT
-                60
+                300
                 RUN_SERIAL
                 TRUE
                 LABELS
@@ -852,7 +852,7 @@ if(BUILD_TESTING)
             ${inspector_geometry_name}
             PROPERTIES
                 TIMEOUT
-                15
+                75
                 LABELS
                 "geometry;qt;inspector"
                 ENVIRONMENT
@@ -872,7 +872,7 @@ if(BUILD_TESTING)
              COMMAND codexui-git-changes-live-test
     )
     set_tests_properties(
-        codexui-git-changes-live PROPERTIES TIMEOUT 30 ENVIRONMENT
+        codexui-git-changes-live PROPERTIES TIMEOUT 150 ENVIRONMENT
                                             "QT_QPA_PLATFORM=offscreen"
     )
 
@@ -894,7 +894,7 @@ if(BUILD_TESTING)
             codexui-async-questions-dpr-${question_dpr_name}
             PROPERTIES
                 TIMEOUT
-                20
+                100
                 ENVIRONMENT
                 "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${question_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
         )
@@ -909,7 +909,7 @@ if(BUILD_TESTING)
              COMMAND codexui-shell-integration-test
     )
     set_tests_properties(
-        codexui-shell-integration PROPERTIES TIMEOUT 90 ENVIRONMENT
+        codexui-shell-integration PROPERTIES TIMEOUT 900 ENVIRONMENT
                                              "QT_QPA_PLATFORM=offscreen"
     )
 

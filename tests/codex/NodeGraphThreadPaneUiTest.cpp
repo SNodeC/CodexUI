@@ -4456,7 +4456,22 @@ namespace codexui::codex {
                 visibleRect.setWidth(visibleView->viewport()->width());
             }
             paints.reset(visibleView, visibleRect);
-            waitThreadPane(170);
+            constexpr int AnimationTicks = 6;
+            int visibleAnimationTicks = 0;
+            QEventLoop animationLoop;
+            QElapsedTimer animationWindow;
+            const auto tick = QObject::connect(animation, &QTimer::timeout, &animationLoop, [&] {
+                if (++visibleAnimationTicks == AnimationTicks) {
+                    animation->stop();
+                    animationLoop.quit();
+                }
+            });
+            animationWindow.start();
+            QTimer::singleShot(2000, &animationLoop, &QEventLoop::quit);
+            animationLoop.exec();
+            const qint64 visibleAnimationMillis = animationWindow.elapsed();
+            QObject::disconnect(tick);
+            settleThreadPane();
             const int visibleAnimationPaints = paints.paints;
             const bool visiblePaintsBounded = paints.bounded;
             visible.awaitingPromptConversation = false;
@@ -4470,7 +4485,8 @@ namespace codexui::codex {
                       << " documents=" << documents << " no_op_us=" << noOpMicros << " no_op_paints=" << noOpPaints
                       << " no_op_stable=" << noOpStable << " resize_us=" << resizeMicros << " resize_stable=" << resizeStable
                       << " offscreen_animation_paints=" << offscreenAnimationPaints << " offscreen_timer_active=" << offscreenTimerActive
-                      << " visible_animation_paints=" << visibleAnimationPaints << " visible_paints_bounded=" << visiblePaintsBounded
+                      << " visible_animation_paints=" << visibleAnimationPaints << " visible_animation_ticks=" << visibleAnimationTicks
+                      << " visible_animation_ms=" << visibleAnimationMillis << " visible_paints_bounded=" << visiblePaintsBounded
                       << '\n';
 
             gate(std::abs(actualDpr - expectedDpr) < 0.02, QStringLiteral("actual DPR did not match the requested profile"));
@@ -4494,7 +4510,8 @@ namespace codexui::codex {
                      QStringLiteral("thread population exceeded the quantitative budget"));
                 gate(!offscreenTimerActive && offscreenAnimationPaints == 0,
                      QStringLiteral("offscreen animation retained timer or paint work"));
-                gate(visibleAnimationPaints >= 2 && visibleAnimationPaints <= 8 && visiblePaintsBounded,
+                gate(visibleAnimationTicks == AnimationTicks && visibleAnimationPaints >= 2 && visibleAnimationPaints <= 8 &&
+                         visiblePaintsBounded,
                      QStringLiteral("visible animation did not remain row-local"));
             }
             qApp->removeEventFilter(&paints);

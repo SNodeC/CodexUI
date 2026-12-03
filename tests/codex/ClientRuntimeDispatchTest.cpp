@@ -383,22 +383,18 @@ namespace codexui::codex {
             return found;
         }
 
-        NodeRef findRetiredNode(NodeGraph& graph, const NodeId& id) {
-            NodeRef found;
-            static_cast<void>(waitUntil([&] {
+        bool waitForRetiredNode(NodeGraph& graph, const NodeId& id) {
+            return waitUntil([&] {
                 std::optional<NodeGraph::ReadAccess> read = graph.tryRead();
-                if (!read)
-                    return false;
-                for (std::size_t index = 0; index < read->retiredCount(); ++index) {
-                    const NodeRef node = read->retiredAt(index);
-                    if (node && node->id() == id) {
-                        found = node;
-                        return true;
+                bool retired = false;
+                if (read && !read->find(id)) {
+                    for (std::size_t index = 0; index < read->retiredCount() && !retired; ++index) {
+                        const NodeRef node = read->retiredAt(index);
+                        retired = node && node->id() == id;
                     }
                 }
-                return false;
-            }));
-            return found;
+                return retired;
+            });
         }
 
         bool operationPending(NodeGraph& graph, const nlohmann::json& requestId) {
@@ -464,10 +460,7 @@ namespace codexui::codex {
             // bridge.connection identity yet. Its sender therefore deterministically
             // rejects the automatic response without disconnecting the worker.
             const NodeId interactionId{NodeKind::Interaction, ProtocolRequestId(std::string(RequestId)).canonical()};
-            const NodeRef retired = findRetiredNode(runtime.graph(), interactionId);
-            std::optional<NodeGraph::ReadAccess> read = runtime.graph().tryRead();
-            const bool terminal = retired && read && !read->find(interactionId);
-            read.reset();
+            const bool terminal = waitForRetiredNode(runtime.graph(), interactionId);
             return terminal && !bridge.receiveAppServer(100ms);
         }
 
