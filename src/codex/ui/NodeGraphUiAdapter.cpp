@@ -953,16 +953,6 @@ namespace codexui::codex::ui {
             return result;
         }
 
-        bool canControlRequests(nodegraph::NodeGraph::ReadAccess& read) {
-            const nodegraph::NodeRef connection = read.find({nodegraph::NodeKind::Connection, "connection"});
-            if (!connection)
-                return false;
-            const auto state = read.state(connection);
-            return state && state->status == nodegraph::NodeStatus::Connected &&
-                   scalarTextFromValue(valueMember(*state, "providerState")) == "ready" &&
-                   scalarTextFromValue(valueMember(*state, "role")) == "controller";
-        }
-
         nodegraph::NodeRef interactionThread(nodegraph::NodeGraph::ReadAccess& read, const nodegraph::NodeRef& interaction) {
             const std::size_t targetCount = read.relatedCount(interaction, nodegraph::RelationKind::InteractionTarget);
             for (std::size_t index = 0; index < targetCount; ++index)
@@ -1548,6 +1538,14 @@ namespace codexui::codex::ui {
 
     NodeGraphUiAdapter::NodeGraphUiAdapter(const nodegraph::NodeGraph& graph) noexcept
         : graph_(&graph) {
+    }
+
+    bool NodeGraphUiAdapter::canControlRequests(const nodegraph::NodeGraph::ReadAccess& read) {
+        const auto connection = read.find({nodegraph::NodeKind::Connection, "connection"});
+        const auto state = connection ? read.state(connection) : nullptr;
+        return state && state->status == nodegraph::NodeStatus::Connected &&
+               scalarTextFromValue(valueMember(*state, "providerState")) == "ready" &&
+               scalarTextFromValue(valueMember(*state, "role")) == "controller";
     }
 
     TokenUsageSnapshot NodeGraphUiAdapter::tokenUsage(const nodegraph::NodeRef& selectedThread,

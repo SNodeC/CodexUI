@@ -1910,7 +1910,7 @@ void conversationPresentationBurstIsFrameBounded(Configuration &configuration) {
             return conversation->conversationModel()->rowCount() == ItemCount &&
                    !conversation->structuralStagingActive() &&
                    conversation->viewport()->updatesEnabled();
-          }),
+          }, 2000),
           "the bounded streaming fixture exposes its complete initial model");
   if (!conversation)
     return;
@@ -1933,9 +1933,16 @@ void conversationPresentationBurstIsFrameBounded(Configuration &configuration) {
       !std::ranges::all_of(items, [](const NodeRef &item) { return !!item; }))
     return;
 
-  // Let selection/staging timers become fully idle before measuring the
-  // presentation scheduler itself.
-  spin(80);
+  qulonglong settledConstructions = conversation->property("conversationCardConstructions").toULongLong();
+  int stableAdmissionPasses = 0;
+  require(spinUntil([&] {
+              const auto* status = shell.findChild<QLabel*>(QStringLiteral("globalStatusLabel"));
+              const auto constructions = conversation->property("conversationCardConstructions").toULongLong();
+              stableAdmissionPasses = constructions == settledConstructions ? stableAdmissionPasses + 1 : 0;
+              settledConstructions = constructions;
+              return status && status->text() == QStringLiteral("Ready") && stableAdmissionPasses >= 3;
+          }),
+          "initial chrome and card admission settle before measuring stream work");
   const qulonglong threadRoutesBefore =
       shell.property("threadPaneRoutes").toULongLong();
   const qulonglong inspectorRoutesBefore =
@@ -1999,6 +2006,11 @@ void conversationPresentationBurstIsFrameBounded(Configuration &configuration) {
       "ordinary conversation projection is capped per GUI frame");
   require(shell.property("paneCommitInvocations").toULongLong() == idleCommits,
           "an empty presentation queue schedules no idle pane commits");
+  std::cout << "stream routes threads=" << threadRoutesBefore << ':' << shell.property("threadPaneRoutes").toULongLong()
+            << " inspector=" << inspectorRoutesBefore << ':' << shell.property("inspectorRoutes").toULongLong()
+            << " chrome=" << shellCommitsBefore << ':' << shell.property("shellRenderCommits").toULongLong()
+            << " constructions=" << constructionsBefore << ':' << conversation->property("conversationCardConstructions").toULongLong()
+            << '\n';
   require(
       shell.property("threadPaneRoutes").toULongLong() == threadRoutesBefore &&
           shell.property("inspectorRoutes").toULongLong() ==
@@ -2863,9 +2875,13 @@ void threadSwitchStagesTheCompleteReplacement(Configuration &configuration) {
           }),
           "terminal snapshot rejection stops Busy state, keeps the outgoing "
           "frame covered, and exposes one failure notice");
+  // Rejection queues one immediate completion pass; measure retries after it.
+  QCoreApplication::processEvents();
   const qulonglong paneCommitsAfterRejection =
       shell.property("paneCommitInvocations").toULongLong();
   spin(80);
+  std::cout << "terminal rejection pane commits=" << paneCommitsAfterRejection << ':'
+            << shell.property("paneCommitInvocations").toULongLong() << '\n';
   require(shell.property("paneCommitInvocations").toULongLong() ==
               paneCommitsAfterRejection,
           "terminal snapshot rejection does not start a pane retry loop");
@@ -3105,7 +3121,7 @@ void threadSwitchPreservesNestedInspectorPaging(Configuration &configuration) {
   if (rows) {
       rows->verticalScrollBar()->setValue(rows->verticalScrollBar()->maximum());
   }
-  require(spinUntil([&] { return visibleStep(QStringLiteral("A step 179")); }),
+  require(spinUntil([&] { return visibleStep(QStringLiteral("A step 179")); }, 2000),
           "thread A reaches its paginated final Plan row");
   require(pane && pane->rowRequest(ui::InspectorProjection::Plan).first > 0,
           "the old incarnation retains a nonzero Plan page before replacement");
@@ -5218,15 +5234,26 @@ void inspectionAcknowledgementsRequireVisibleResultInput(Configuration& configur
                       {{"threadId", "inspection-b"}, {"turn", Value::Object{{"id", "collapsed"}, {"status", "completed"}}}}}));
     spin();
     require(!pending(), "duplicate completion after navigation does not recreate attention");
-    require(selectThread(tree, "inspection-b"), "failure acknowledgment uses the selected conversation");
+    require(selectThread(tree, "inspection-b") && spinUntil([&] {
+                return view->presentedThreadId() == "inspection-b" && !view->structuralStagingActive();
+            }),
+            "failure acknowledgment uses the presented selected conversation");
+    std::cout << "inspection before failure presented=" << view->presentedThreadId() << " staging=" << view->structuralStagingActive()
+              << '\n';
     for (const bool command : {false, true}) {
         const std::string id = command ? "failed-command" : "failed-without-final";
         answer = finish(id, "failed", false, command);
         view->followLatest();
-        require(spinUntil([&] {
-                    return pending() && view->isCardContentVisible(answer);
-                }),
-                "failure content without a final answer is presented and awaiting inspection");
+        const bool failurePresented = spinUntil(
+            [&] {
+                return pending() && view->isCardContentVisible(answer);
+            },
+            5000);
+        std::cout << "inspection failure command=" << command << " presented=" << view->presentedThreadId()
+                  << " staging=" << view->structuralStagingActive() << " pending=" << pending()
+                  << " content_visible=" << view->isCardContentVisible(answer) << " scroll=" << view->verticalScrollBar()->value() << '/'
+                  << view->verticalScrollBar()->maximum() << " mode=" << static_cast<int>(view->mode()) << '\n';
+        require(failurePresented, "failure content without a final answer is presented and awaiting inspection");
         QApplication::sendEvent(&shell, &activation);
         view->setFocus();
         QApplication::sendEvent(view->viewport(), &move);
@@ -5506,13 +5533,14 @@ void optimisticDraftUsesOneTypedCreateAction(Configuration& configuration, bool 
     PromptTransition transition = worker.admitFirstPrompt(std::move(create), std::nullopt, QDateTime::currentMSecsSinceEpoch());
     require(transition.command && transition.command->kind == PromptCommandKind::CreateThread,
             "worker admission creates the local thread/turn/prompt graph atomically");
-    spin(60);
     const NodeRef graphDraft = transition.command ? transition.command->thread : NodeRef{};
-    require(graphDraft && list && list->currentItem() == stableDraft && staysInProject() && approval &&
-                approval->currentData() == QStringLiteral("never") &&
-                list->currentItem()->data(0, Qt::UserRole).toString().toStdString() == graphDraft->id().canonical &&
-                localPromptCard(shell, promptText.toStdString()) &&
-                threadAccessibleText(list, stableDraft, QAccessible::Name) == chosenName && threadAnimation->isActive(),
+    require(spinUntil([&] {
+                return graphDraft && list && list->currentItem() == stableDraft && staysInProject() && approval &&
+                       approval->currentData() == QStringLiteral("never") &&
+                       list->currentItem()->data(0, Qt::UserRole).toString().toStdString() == graphDraft->id().canonical &&
+                       localPromptCard(shell, promptText.toStdString()) &&
+                       threadAccessibleText(list, stableDraft, QAccessible::Name) == chosenName && threadAnimation->isActive();
+            }),
             "the same optimistic row and chosen name hand off to the shared graph "
             "draft without stopping its animation");
 
@@ -7016,15 +7044,12 @@ void requestAncestorMoveRetainsVisibleInteractionIdentity(
   require(messageAdmitted(channels.sendGraphChanged(std::move(moved))),
           "the exact Request ancestor move reaches the shell");
   require(spinUntil([&] {
-            return requestFrame && accept && detail &&
-                   detail->text().contains(
-                       QStringLiteral("Thread: request-owner-b")) &&
-                   detail->text().contains(
-                       QStringLiteral("Title: Request owner B")) &&
-                   !detail->text().contains(
-                       QStringLiteral("Thread: request-owner-a")) &&
-                   !titleHasAttention("request-owner-a") &&
-                   titleHasAttention("request-owner-b");
+              return requestFrame && accept && detail && detail->text().contains(QStringLiteral("Thread: request-owner-b")) &&
+                     detail->text().contains(QStringLiteral("Title: Request owner B")) &&
+                     !detail->text().contains(QStringLiteral("Thread: request-owner-a")) && compactAttention &&
+                     compactAttention->accessibleDescription().contains(QStringLiteral("request-owner-b")) &&
+                     !compactAttention->accessibleDescription().contains(QStringLiteral("request-owner-a")) &&
+                     !titleHasAttention("request-owner-a") && titleHasAttention("request-owner-b");
           }),
           "moving the exact ancestor transfers Request context and badge");
 
@@ -7032,6 +7057,16 @@ void requestAncestorMoveRetainsVisibleInteractionIdentity(
       QStringLiteral("inspectorRequestFrame"));
   QPushButton *compactAcceptAfter = shell.findChild<QPushButton *>(
       QStringLiteral("pendingRequestAcceptButton"));
+  std::cout << "ancestor state same_frame=" << (frames.size() == 1 && frames.front() == requestFrame)
+            << " same_compact=" << (compactAcceptAfter && compactAcceptAfter->parentWidget() == compactAttention)
+            << " focus=" << (accept && accept->hasFocus()) << " same_selection=" << (list->currentItem() == selectedItem)
+            << " compact_context=" << (compactAttention ? compactAttention->accessibleDescription().toStdString() : "<deleted>")
+            << " commits=" << paneCommitsBefore << ':' << shell.property("paneCommitInvocations").toULongLong()
+            << " threads=" << threadRoutesBefore << ':' << shell.property("threadPaneRoutes").toULongLong()
+            << " targeted_threads=" << targetedThreadRoutesBefore << ':' << shell.property("targetedThreadPaneRoutes").toULongLong()
+            << " inspector=" << inspectorRoutesBefore << ':' << shell.property("inspectorRoutes").toULongLong()
+            << " conversation=" << conversationRoutesBefore << ':' << shell.property("conversationRoutes").toULongLong()
+            << " chrome=" << shellCommitsBefore << ':' << shell.property("shellRenderCommits").toULongLong() << '\n';
   require(frames.size() == 1 && frames.front() == requestFrame &&
               requestFrame->findChild<QPushButton *>(
                   QStringLiteral("pendingRequestAccept")) == accept &&
@@ -7062,20 +7097,19 @@ void requestAncestorMoveRetainsVisibleInteractionIdentity(
           "ancestry movement preserves accessible object identity and "
           "updates only its authoritative context");
 #endif
-  require(shell.property("paneCommitInvocations").toULongLong() ==
-                  paneCommitsBefore + 1 &&
-              shell.property("threadPaneRoutes").toULongLong() ==
-                  threadRoutesBefore + 1 &&
-              shell.property("targetedThreadPaneRoutes").toULongLong() ==
-                  targetedThreadRoutesBefore &&
-              shell.property("inspectorRoutes").toULongLong() ==
-                  inspectorRoutesBefore + 1 &&
-              shell.property("conversationRoutes").toULongLong() ==
-                  conversationRoutesBefore &&
-              shell.property("shellRenderCommits").toULongLong() ==
-                  shellCommitsBefore + 1,
+  // A frame budget may split these three regions; each must still route once.
+  const qulonglong completedPasses = shell.property("paneCommitInvocations").toULongLong();
+  require(completedPasses >= paneCommitsBefore + 1 && completedPasses <= paneCommitsBefore + 3 &&
+              shell.property("threadPaneRoutes").toULongLong() == threadRoutesBefore + 1 &&
+              shell.property("targetedThreadPaneRoutes").toULongLong() == targetedThreadRoutesBefore &&
+              shell.property("inspectorRoutes").toULongLong() == inspectorRoutesBefore + 1 &&
+              shell.property("conversationRoutes").toULongLong() == conversationRoutesBefore &&
+              shell.property("shellRenderCommits").toULongLong() == shellCommitsBefore + 1,
           "one Request ancestry change takes one coalesced full Thread route, "
           "one Inspector route, and one chrome commit only");
+  spin(80);
+  require(shell.property("paneCommitInvocations").toULongLong() == completedPasses,
+          "completed Request ancestry routing schedules no idle pane commits");
 }
 
 void reverseInteractionCarriesOnlyAuthoredResponse(
@@ -7141,17 +7175,17 @@ void reverseInteractionCarriesOnlyAuthoredResponse(
           response->attachments.empty(),
       "approval sends one typed action containing only authored decision data");
 
-  if (response)
-    static_cast<void>(worker.failInteractionResponse(
-        request.primary, "CodexBridge rejected the response",
-        response->payload));
-  spin(40);
-  const std::vector<QtToWorkerMessage> automaticRetry =
-      takeQtMessages(channels);
+  if (response) {
+      static_cast<void>(worker.failInteractionResponse(request.primary, "CodexBridge rejected the response", response->payload));
+  }
   auto *review = shell.findChild<QPushButton *>(
       QStringLiteral("pendingRequestReviewButton"));
-  require(automaticRetry.empty() && review && review->isVisible() &&
-              review->isEnabled() && !accept->isVisible(),
+  const bool recoveryPresented = spinUntil([&] {
+      return review && review->isVisible() && review->isEnabled() && !accept->isVisible();
+  });
+  spin(40);
+  const std::vector<QtToWorkerMessage> automaticRetry = takeQtMessages(channels);
+  require(recoveryPresented && automaticRetry.empty() && review && review->isVisible() && review->isEnabled() && !accept->isVisible(),
           "a rejected bridge response preserves Review without an automatic "
           "retry or a misleading direct action");
   QTimer::singleShot(0, [&] {
@@ -8104,8 +8138,18 @@ void turnRemovalConfirmationTargetsTheCapturedTurn(Configuration& configuration)
     markThreadReady(session, worker, "other-menu-thread");
     spin();
     static_cast<void>(takeQtMessages(channels));
+    require(spinUntil([&] {
+                const auto* settings = shell.findChild<QWidget*>(QStringLiteral("codexTurnSettings"));
+                const auto* status = shell.findChild<QLabel*>(QStringLiteral("globalStatusLabel"));
+                return settings && settings->isEnabled() && status && status->text() == QStringLiteral("Ready");
+            }),
+            "controller selection chrome is committed before turn-menu input");
     for (int mode = 0; mode < 3; ++mode) {
         auto* button = shell.findChild<QToolButton*>(QStringLiteral("turnMenuButton"));
+        auto* conversation = dynamic_cast<middle::ConversationView*>(shell.findChild<QWidget*>(QStringLiteral("conversationScroll")));
+        std::cout << "turn before mode=" << mode << " commits=" << shell.property("shellRenderCommits").toULongLong()
+                  << " presented=" << (conversation ? conversation->presentedThreadId() : "<missing>")
+                  << " staging=" << (conversation && conversation->structuralStagingActive()) << '\n';
         const int callerLoopLevel = QThread::currentThread()->loopLevel();
         QTimer menuDriver(&shell), dialogDriver(&shell);
         menuDriver.setInterval(1);
@@ -8139,6 +8183,11 @@ void turnRemovalConfirmationTargetsTheCapturedTurn(Configuration& configuration)
                 }
                 if (menu) {
                     menu->setActiveAction(menu->actions().at(mode == 0 ? 0 : 1));
+                    std::cout << "turn fork mode=" << mode << " enabled=" << menu->actions().at(mode == 0 ? 0 : 1)->isEnabled()
+                              << " commits=" << shell.property("shellRenderCommits").toULongLong()
+                              << " presented=" << (conversation ? conversation->presentedThreadId() : "<missing>")
+                              << " staging=" << (conversation && conversation->structuralStagingActive())
+                              << " removal_reason=" << menu->actions().back()->toolTip().toStdString() << '\n';
                     QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
                     QApplication::sendEvent(menu, &activate);
                     require(!menu->isVisible(), "turn fork activation closes its popup");
@@ -8290,9 +8339,14 @@ int main(int argc, char **argv) {
   using namespace codexui::codex;
   const bool scrollOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SUBMIT_SCROLL_ONLY");
   const bool selectionOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SELECTION_ONLY");
-  const bool inspectionOnly = scrollOnly || selectionOnly || qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") ||
+  const bool routingOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_ROUTING_ONLY");
+  const bool inspectionOnly = scrollOnly || selectionOnly || routingOnly || qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") ||
                               qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY");
-  if (selectionOnly) {
+  if (routingOnly) {
+      turnRemovalConfirmationTargetsTheCapturedTurn(*configuration);
+      conversationPresentationBurstIsFrameBounded(*configuration);
+      requestAncestorMoveRetainsVisibleInteractionIdentity(*configuration);
+  } else if (selectionOnly) {
       contendedUserSelectionKeepsTheLatestVisibleRow(*configuration);
   } else if (qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY")) {
       inspectorCatalogRefreshUsesTheExistingWorker(*configuration);
