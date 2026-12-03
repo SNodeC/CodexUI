@@ -46,6 +46,7 @@ public:
   };
 
   explicit NodeGraphUiAdapter(const nodegraph::NodeGraph &graph) noexcept;
+  [[nodiscard]] static bool canControlRequests(const nodegraph::NodeGraph::ReadAccess &read);
 
   [[nodiscard]] TokenUsageSnapshot tokenUsage(
       const nodegraph::NodeRef &selectedThread,

@@ -428,6 +428,7 @@ namespace codexui::codex {
             std::string workspace;
             std::string workspaceChangeUnavailable;
             std::string title;
+            std::pair<std::uint64_t, std::string> threadPresentation;
             ui::TokenUsageSnapshot tokenUsage;
             UiStatus status;
             std::optional<std::int64_t> lastActivityAt;
@@ -868,18 +869,18 @@ namespace codexui::codex {
                         sourceId = nodegraph::protocolCanonicalId(*state, item);
                     }
                 }
-                return questions;
+                return std::pair{std::move(questions), read && ui::NodeGraphUiAdapter::canControlRequests(*read)};
             };
-            request.raw = source();
+            request.raw = source().first;
             const auto thread = boundGraphThread;
             if (!request.raw.is_null()) {
                 request.availability = PendingRequestAvailability::Actionable;
                 static_cast<void>(
                     PendingRequestDialog::present(request, owner, nullptr, {}, [&](const PendingRequestSubmission& submission) {
                         const auto answer = PendingRequestPolicy::asyncQuestionAnswer(request.raw, submission, sourceId);
-                        const bool current = thread == boundGraphThread && source() == request.raw;
-                        const bool admitted =
-                            current && renderedChrome && renderedChrome->canControl && answer && submitPrompt(text(*answer), {});
+                        const auto [questions, canControl] = source();
+                        const bool current = thread == boundGraphThread && questions == request.raw;
+                        const bool admitted = current && canControl && answer && submitPrompt(text(*answer), {});
                         return admitted;
                     }));
                 acknowledgeDetachedTargets();
@@ -1026,7 +1027,6 @@ namespace codexui::codex {
                     routedConversationRevision = 0;
                     showNotice(QStringLiteral("Conversation data could not be presented; select Reload to retry."));
                 } else if (selectionCommitted) {
-                    renderedChrome.reset();
                     pendingInspector = true;
                     pendingChrome = true;
                 }
@@ -2019,7 +2019,7 @@ namespace codexui::codex {
                 values.retrying = transport == "retrying" || transport == "connecting";
                 values.role = exactStringFromValue(valueMember(*state, "role"));
                 values.providerState = exactStringFromValue(valueMember(*state, "providerState"));
-                values.canControl = values.connected && values.providerState == "ready" && values.role == "controller";
+                values.canControl = ui::NodeGraphUiAdapter::canControlRequests(*read);
                 if (const nodegraph::Value* settings = valueMember(*state, "settings")) {
                     if (const auto* object = settings->asObject()) {
                         const std::string selected = exactStringFromValue(valueMember(*object, "selected"));
@@ -2110,9 +2110,8 @@ namespace codexui::codex {
             projectedRequests->candidates, boundGraphThread ? std::string_view(boundGraphThread->id().canonical) : std::string_view{});
         if (attention && *attention < projectedRequests->candidates.size())
             values.attention = projectedRequests->candidates[*attention];
-        const std::string& presentedThreadId = middleRegion->conversation().presentedThreadId();
-        const bool replacementHydrating = boundGraphThread && !presentedThreadId.empty() &&
-                                          boundGraphThread->id().canonical != presentedThreadId && !values.hydrationFailed;
+        values.threadPresentation = {boundGraphThread ? boundGraphThread->incarnation() : 0,
+                                     middleRegion->conversation().presentedThreadId()};
 
         const std::string draftIdentity = newThreadDraft || !creationDraftCorrelation.empty()
                                               ? ui::threadPresentationKey(DraftThreadId, creationDraftCorrelation)
@@ -2136,7 +2135,8 @@ namespace codexui::codex {
         if (!chromeChanged)
             return;
 
-        if (!replacementHydrating) {
+        if (!boundGraphThread || values.threadPresentation.second.empty() ||
+            boundGraphThread->id().canonical == values.threadPresentation.second || values.hydrationFailed) {
             middleRegion->conversation().setEmptyMessage(
                 values.recoveryOnly                          ? QStringLiteral("This thread preserves an unsent prompt. Restore it from "
                                                                               "the failed prompt card before continuing.")

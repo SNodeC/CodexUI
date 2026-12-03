@@ -112,13 +112,22 @@ namespace {
         }
     }
 
-    void spin() {
+    bool spinUntil(const std::function<bool()>& ready, int milliseconds) {
         QElapsedTimer timer;
         timer.start();
-        while (timer.elapsed() < 100) {
+        while (!ready() && timer.elapsed() < milliseconds) {
             QApplication::processEvents();
             QThread::msleep(1);
         }
+        return ready();
+    }
+
+    void spin() {
+        static_cast<void>(spinUntil(
+            [] {
+                return false;
+            },
+            100));
     }
 
     void notify(WorkerLogic& worker, std::string method, nlohmann::json params) {
@@ -563,14 +572,21 @@ namespace {
                                          {"text", "Approve the follow-up PR?"},
                                          {"questions", questions}};
         notify(worker, "item/completed", {{"threadId", "questions"}, {"turnId", "turn"}, {"item", item}});
-        spin();
         auto* list = shell.findChild<QTreeWidget*>(QStringLiteral("threadList"));
-        QTreeWidgetItemIterator iterator(list);
-        while (*iterator && (*iterator)->data(0, Qt::UserRole).toString() != QStringLiteral("questions")) {
-            ++iterator;
-        }
-        if (*iterator) {
-            list->setCurrentItem(*iterator);
+        QTreeWidgetItem* questionThread = nullptr;
+        check(list && spinUntil(
+                          [&] {
+                              QTreeWidgetItemIterator iterator(list);
+                              while (*iterator && (*iterator)->data(0, Qt::UserRole).toString() != QStringLiteral("questions")) {
+                                  ++iterator;
+                              }
+                              questionThread = *iterator;
+                              return questionThread != nullptr;
+                          },
+                          2000),
+              "the question thread appears in the thread list");
+        if (questionThread) {
+            list->setCurrentItem(questionThread);
         }
         spin();
         ui::NodeGraphUiAdapter adapter(graph);
@@ -584,8 +600,15 @@ namespace {
         check(view && !view->presentationOptions().showCodexUpdates, "native updates control hides commentary updates");
         const auto conversation = adapter.conversation(thread);
         check(conversation && !conversation->sections.empty(), "async message survives authoritative projection");
-        auto* answer = shell.findChild<QPushButton*>(QStringLiteral("answerAsyncQuestion"));
-        check(answer && answer->isVisible(), "async message exposes an accessible Answer action");
+        QPushButton* answer = nullptr;
+        check(spinUntil(
+                  [&] {
+                      answer = shell.findChild<QPushButton*>(QStringLiteral("answerAsyncQuestion"));
+                      return view && view->presentedThreadId() == "questions" && !view->structuralStagingActive() && answer &&
+                             answer->isVisible();
+                  },
+                  2000),
+              "async message exposes an accessible Answer action");
         QWidget* card = answer;
         while (card && !qobject_cast<middle::ConversationCard*>(card)) {
             card = card->parentWidget();
@@ -647,7 +670,6 @@ namespace {
                         notify(worker, "item/completed", {{"threadId", "questions"}, {"turnId", "turn"}, {"item", changed}});
                     } else if (scenario == 3) {
                         static_cast<void>(worker.bridgeState("observer", "observer", "other", 1, "ready"));
-                        spin();
                     }
                     if (scenario >= 2) {
                         QTimer::singleShot(0, [&] {
@@ -659,7 +681,9 @@ namespace {
                     }
                     buttons->button(QDialogButtonBox::Ok)->click();
                     if (scenario >= 2) {
-                        check(dialog->isVisible(), "stale question or lost control keeps authored input visible");
+                        check(dialog->isVisible(),
+                              scenario == 2 ? "a stale question keeps authored input visible"
+                                            : "losing control keeps authored input visible");
                         dialog->reject();
                     }
                 }
