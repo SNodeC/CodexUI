@@ -350,7 +350,7 @@ void ComposerPane::uploadAttachments(std::shared_ptr<std::vector<AttachmentDraft
                                      QString directory,
                                      std::uint64_t generation,
                                      FileSelectionDialog::Filesystem access) {
-    const bool current = generation == draftGeneration_ && canSubmit_;
+    const bool current = generation == draftGeneration_;
     if (!current || directory.isEmpty() || !access || prepared->size() + attachments_.size() > MaximumAttachments) {
         finishAttachmentPreparation("Cannot upload: choose an app-server workspace and ensure controller access.", generation);
     } else if (index == prepared->size()) {

@@ -496,11 +496,12 @@ bool uploadCompletionPreservesInputOrder() {
     }
     result &= expect(completions.size() == 2 && composer.attachments().empty(), "independent uploads are admitted only after completion");
     if (completions.size() == 2) {
+        composer.setCanSubmit(false);
         completions[1]({}, "");
         completions[0]({}, "");
         result &= expect(composer.attachments().size() == 2 && composer.attachments()[0].name == "first.png" &&
                              composer.attachments()[1].name == "second.png",
-                         "reversed network completion retains authored attachment order");
+                         "completed uploads attach in authored order while Send is unavailable");
     }
     return result;
 }
