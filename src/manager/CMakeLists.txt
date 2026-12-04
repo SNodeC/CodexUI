@@ -51,7 +51,7 @@ target_link_libraries(
 )
 
 find_package(
-    snodec 3.0.0 CONFIG REQUIRED COMPONENTS http-server-express-legacy-in
+    snodec 4.0.0 CONFIG REQUIRED COMPONENTS http-server-express-legacy-in
                                             http-server-express-tls-in
 )
 set_property(
