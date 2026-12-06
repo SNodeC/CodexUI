@@ -510,13 +510,12 @@ namespace codexui {
         const int wanted = std::clamp(documentHeight, compactHeight(), maximumContentHeight);
         contentScrollable = documentHeight > maximumContentHeight;
         setVerticalScrollBarPolicy(contentScrollable ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
-        if (!contentScrollable)
-            verticalScrollBar()->setValue(verticalScrollBar()->minimum());
-        if (wanted == currentContentHeight)
-            return;
-        currentContentHeight = wanted;
-        setFixedHeight(wanted);
-        emit editorHeightChanged(wanted);
+        if (wanted != currentContentHeight) {
+            currentContentHeight = wanted;
+            setFixedHeight(wanted);
+            emit editorHeightChanged(wanted);
+        }
+        ensureCursorVisible();
     }
 
 } // namespace codexui
