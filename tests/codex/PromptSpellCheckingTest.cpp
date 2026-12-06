@@ -591,6 +591,27 @@ namespace {
                          "real composer submits exactly the corrected draft");
         return passed;
     }
+    bool pastedTextKeepsCursorVisible() {
+        bool passed = true;
+        for (int width : {240, 640}) {
+            Editor editor;
+            editor.resize(width, editor.height());
+            editor.show();
+            editor.setFocus();
+            settle();
+            for (int insertion = 0; insertion < 2; ++insertion) {
+                const QString text = QStringLiteral("pasted line with enough words to wrap in a narrow editor\n").repeated(40);
+                QApplication::clipboard()->setText(text);
+                editor.paste();
+                settle();
+                passed &= expect(editor.toPlainText() == text.repeated(insertion + 1), "paste retains all inserted text");
+                passed &= expect(editor.textCursor().atEnd() && editor.viewport()->rect().contains(editor.cursorRect().center()),
+                                 "paste into empty or populated prompt leaves text end visible after layout");
+            }
+        }
+        return passed;
+    }
+
     bool teardownPreservesDestructionNotification() {
         int destroyed = 0;
         int changesDuringTeardown = 0;
@@ -638,6 +659,7 @@ int main(int argc, char** argv) {
     QApplication application(argc, argv);
     missingBackend = unavailable && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--unavailable");
     passed &= teardownPreservesDestructionNotification();
+    passed &= pastedTextKeepsCursorVisible();
     if (unavailable) {
         Editor editor;
         QMenu* menu = menuAt(editor, 0);
