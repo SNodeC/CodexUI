@@ -147,12 +147,16 @@ function historicalReply(entry, text = entry.wire, itemsFirst = false, threadId 
 for (const entry of fixture.cases.filter(entry => entry.wire)) {
     for (const answerFirst of [false, true]) {
         test(`history restores explicit reply links: ${entry.id}, answer first ${answerFirst}`, () => {
-            const {question} = historicalReply(entry, entry.wire, answerFirst);
-            assert.equal(question.payload.questionStatus, "✓ Answer sent");
+            const {question, snapshot} = historicalReply(entry, entry.wire, answerFirst);
+            assert.equal(question.payload.questionStatus, "✓ Answered");
             assert.deepEqual(question.payload.answers, Object.values(entry.answer).map(value => value.answers[0]));
-            assert.equal(question.payload.text, entry.markdown);
+            assert.equal(question.payload.text, entry.text);
+            assert.deepEqual(cardCopyContent(question), {text: entry.text, markdown: true});
+            const reply = snapshot.sections.flatMap(section => section.cards).find(card => card.itemId === "answer");
+            assert.equal(reply.kind, "userMessage");
+            assert.deepEqual(cardCopyContent(reply), {text: entry.markdown, markdown: true});
             const markup = renderToStaticMarkup(createElement(Card, {card: question, collapsed: false, onToggle() {}, onAnswer() {}}));
-            assert.match(markup, /Question · ✓ Answer sent/u);
+            assert.match(markup, /Question · ✓ Answered/u);
             assert.match(markup, /Answer again…/u);
         });
     }
@@ -172,7 +176,7 @@ for (const active of [true, false]) {
             if (!active) socket.receive(appserver({method: "turn/completed", params: {threadId: "questions", turn: {id: "turn", status: "completed"}}}));
             for (const success of [false, true]) {
                 assert.equal(await session.answerQuestion(card, key, {choice: "submit", input: entry.answer}), true);
-                assert.equal(current().payload.questionStatus, "Sending…");
+                assert.equal(current().payload.questionStatus, "Sending your answer…");
                 assert.ok(session.conversation().sections.flatMap(section => section.cards).some(card => card.kind === "localPrompt"));
                 await Promise.resolve(); await Promise.resolve();
                 const request = requests(socket, active ? "turn/steer" : "turn/start").at(-1);
@@ -180,7 +184,8 @@ for (const active of [true, false]) {
                 if (success) respond(socket, request, active ? {turnId: "turn"} : {turn: {id: "answer-turn", status: "inProgress"}});
                 else socket.receive(appserver({id: request.payload.id, error: {code: -32603, message: "Rejected for test"}}));
                 await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-                assert.equal(current().payload.questionStatus, success ? "✓ Answer sent" : "");
+                assert.equal(current().payload.questionStatus, success ? "✓ Answered" : "");
+                assert.equal(current().payload.text, card.payload.text, "reply delivery preserves the original question body");
             }
         } finally { session.dispose(); }
     });
@@ -214,7 +219,7 @@ test("a later reply from another client wins over an older acknowledged local su
         expectedTurnId: "turn", admissionAnchor: {kind: "item", threadId: "history", turnId: "turn", itemId: "question"}};
     const question = projectConversation(model.thread("history"), [local], 80, Date.now()).sections[0].cards.find(card => card.itemId === "question");
     assert.deepEqual(question.payload.answers, ["Approve", "Staging"]);
-    assert.equal(question.payload.questionStatus, "✓ Answer sent");
+    assert.equal(question.payload.questionStatus, "✓ Answered");
 });
 
 test("authoritative echo confirms an async reply before a delayed RPC result", async () => {
@@ -228,10 +233,10 @@ test("authoritative echo confirms an async reply before a delayed RPC result", a
             id: "reply", type: "userMessage", clientId: request.payload.params.clientUserMessageId,
             content: [{type: "text", text: request.payload.params.input[0].text}],
         }}}));
-        assert.equal(current().payload.questionStatus, "✓ Answer sent");
+        assert.equal(current().payload.questionStatus, "✓ Answered");
         socket.receive(appserver({id: request.payload.id, error: {code: -32603, message: "Late response"}}));
         await Promise.resolve(); await Promise.resolve();
-        assert.equal(current().payload.questionStatus, "✓ Answer sent");
+        assert.equal(current().payload.questionStatus, "✓ Answered");
     } finally { session.dispose(); }
 });
 
@@ -239,7 +244,7 @@ test("a compatible client may answer one question at a time", () => {
     const entry = fixture.cases.find(entry => entry.id === "two-independent-choices");
     const {question} = historicalReply(entry, questionReplyText(questionReplies(entry.wire).slice(0, 1)));
     assert.deepEqual(question.payload.answers, ["Hold", ""]);
-    assert.equal(question.payload.questionStatus, "1/2 answers sent");
+    assert.equal(question.payload.questionStatus, "1/2 answered");
 });
 
 test("changing a question title invalidates the previous answer for that question identity", () => {

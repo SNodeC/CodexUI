@@ -897,10 +897,7 @@ std::optional<ConversationView::NavigationScope> ConversationView::checkpointKin
         if (opening && ((scope == NavigationScope::All && !message && !reply) || scope == NavigationScope::Turns)) {
             result = NavigationScope::Turns;
         } else if (message && !message->questionRequest.is_null() &&
-                   (scope == NavigationScope::All || scope == NavigationScope::Questions ||
-                    (scope == NavigationScope::Answers && std::ranges::any_of(message->answers, [](const auto& answer) {
-                         return !answer.empty();
-                     })))) {
+                   (scope == NavigationScope::All || scope == NavigationScope::Questions)) {
             result = NavigationScope::Questions;
         } else if (message && message->questionRequest.is_null() && message->phase == "final_answer" &&
                    (scope == NavigationScope::All || scope == NavigationScope::FinalAnswers)) {
@@ -938,12 +935,8 @@ std::vector<ConversationView::CheckpointDestination> ConversationView::checkpoin
                 const auto* message = std::get_if<AgentMessageData>(&row->card.payload);
                 const auto* prompt = std::get_if<UserMessageData>(&row->card.payload);
                 const auto* local = std::get_if<LocalPromptData>(&row->card.payload);
-                const bool answered = message && std::ranges::any_of(message->answers, [](const auto& answer) {
-                                          return !answer.empty();
-                                      });
-                const QString type = *kind == NavigationScope::Updates ? QStringLiteral("Update")
-                                     : *kind == NavigationScope::Questions
-                                         ? (answered ? QStringLiteral("Answer") : QStringLiteral("Question"))
+                const QString type = *kind == NavigationScope::Updates        ? QStringLiteral("Update")
+                                     : *kind == NavigationScope::Questions    ? QStringLiteral("Question")
                                      : *kind == NavigationScope::Answers      ? QStringLiteral("Answer")
                                      : *kind == NavigationScope::FinalAnswers ? QStringLiteral("Final answer")
                                      : *kind == NavigationScope::Steering     ? QStringLiteral("Steering")

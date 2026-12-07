@@ -193,6 +193,8 @@ test("conversation presentation preferences retain filtered cards and initialize
         id: "turn-1", status: "completed", items: [
             {id: "reasoning-1", type: "reasoning", summary: ["Retained reasoning detail"]},
             {id: "update-1", type: "agentMessage", phase: "commentary", text: "Retained Codex update"},
+            {id: "async-update", type: "agentMessage", phase: "final_answer", delivery: "async", questions: null,
+                text: "Retained asynchronous update"},
             {id: "final-1", type: "agentMessage", phase: "final_answer", text: "Final answer always visible"},
             {id: "partial-1", type: "agentMessage", phase: "partial_answer", text: "Partial answer always visible"},
             {id: "command-1", type: "commandExecution", command: "printf retained-command", status: "completed"},
@@ -206,6 +208,7 @@ test("conversation presentation preferences retain filtered cards and initialize
     const defaults = renderToStaticMarkup(createElement(App, {session}));
     assert.doesNotMatch(defaults, /Retained reasoning detail/u);
     assert.match(defaults, /Retained Codex update/u);
+    assert.match(defaults, /Retained asynchronous update/u);
     assert.match(defaults, /Final answer always visible/u);
     assert.match(defaults, /Partial answer always visible/u);
     assert.doesNotMatch(defaults, /conversation-card commandExecution\s+collapsed/u);
@@ -240,6 +243,7 @@ test("conversation presentation preferences retain filtered cards and initialize
     assert.doesNotMatch(filtered, /Retained reasoning detail/u);
     assert.match(filtered, /aria-label="Expand card"/u);
     assert.doesNotMatch(filtered, /Retained Codex update/u);
+    assert.doesNotMatch(filtered, /Retained asynchronous update/u);
     assert.match(filtered, /Final answer always visible/u);
     assert.match(filtered, /Partial answer always visible/u);
     assert.match(filtered, /conversation-card commandExecution\s+collapsed/u);
