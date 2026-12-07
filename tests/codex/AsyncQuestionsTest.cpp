@@ -29,6 +29,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QLabel>
@@ -290,7 +291,7 @@ namespace {
         const auto snapshot = adapter.conversation(thread);
         for (const auto& card : snapshot->sections[0].cards) {
             if (card.itemId == "question") {
-                check(std::get<middle::AgentMessageData>(card.payload).questionStatus == "✓ Answer sent",
+                check(std::get<middle::AgentMessageData>(card.payload).questionStatus == "✓ Answered",
                       "duplicate reply links before the source page arrives remain safe and reconstruct one answer");
             }
         }
@@ -337,8 +338,8 @@ namespace {
                         if (card.itemId == "question") {
                             questionNode = card.target;
                             const auto& data = std::get<middle::AgentMessageData>(card.payload);
-                            check(data.questionStatus == "✓ Answer sent" && data.text == entry["markdown"].get<std::string>(),
-                                  "reload restores both answer status and readable choices");
+                            check(data.questionStatus == "✓ Answered" && data.text == question["text"].get<std::string>(),
+                                  "reload preserves authored question text and restores answered status");
                             if (entry["id"] == "two-independent-choices") {
                                 for (const int width : {300, 440, 900}) {
                                     middle::ConversationCard rendered(card, false, nullptr, width);
@@ -353,14 +354,18 @@ namespace {
                                               textBounds.width() <= label->contentsRect().width() &&
                                               textBounds.height() <= label->contentsRect().height(),
                                           "answered status remains fully readable at narrow and normal widths");
-                                    rendered.grab().save(QString::fromStdString(
-                                        "/tmp/codex/build/CodexUI/async-answer-state/answered-width-" + std::to_string(width) + "-" +
-                                        qEnvironmentVariable("QT_SCALE_FACTOR").toStdString() + ".png"));
+                                    rendered.grab().save(
+                                        QString::fromStdString(QDir::tempPath().toStdString() + "/answered-width-" + std::to_string(width) +
+                                                               "-" + qEnvironmentVariable("QT_SCALE_FACTOR").toStdString() + ".png"));
                                 }
                             }
 
                         } else if (card.itemId == "reply") {
                             replyNode = card.target;
+                            const auto& text = std::get<middle::UserMessageData>(card.payload).text;
+                            check(middle::presentation::userMessageMarkdown(QString::fromStdString(text)).toStdString() ==
+                                      entry["markdown"].get<std::string>(),
+                                  "the user card retains the readable answer");
                         }
                     }
                     auto write = graph.write();
@@ -393,8 +398,7 @@ namespace {
                                                      std::nullopt,
                                                      objectFromJson({{"threadId", "restore"}, {"turnId", "turn"}, {"item", reply}})}));
                     const auto replaced = adapter.conversationDelta(thread, std::array{questionNode}, false);
-                    check(replaced &&
-                              std::get<middle::AgentMessageData>(replaced->presentations[0].payload).questionStatus == "✓ Answer sent",
+                    check(replaced && std::get<middle::AgentMessageData>(replaced->presentations[0].payload).questionStatus == "✓ Answered",
                           "a reply loaded after the question restores status incrementally");
                 }
             }
@@ -495,7 +499,7 @@ namespace {
                     }
                 }
                 check(choices[1]->isChecked(), "selecting the second question preserves the first question's independent choice");
-                dialog->grab().save(QString::fromStdString("/tmp/codex/build/CodexUI/async-answer-state/question-form-" +
+                dialog->grab().save(QString::fromStdString(QDir::tempPath().toStdString() + "/question-form-" +
                                                            qEnvironmentVariable("QT_SCALE_FACTOR").toStdString() + ".png"));
                 QTimer::singleShot(0, [&] {
                     auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
@@ -624,7 +628,7 @@ namespace {
             check(image.pixelColor(image.width() / 2, 0) == QColor(codexui::UiStyle::questionMessageBorder),
                   "question card paints the accepted green border");
             if (scenario == 0) {
-                shell.grab().save(QString::fromStdString("/tmp/codex/build/CodexUI/async-answer-state/question-card-" +
+                shell.grab().save(QString::fromStdString(QDir::tempPath().toStdString() + "/question-card-" +
                                                          qEnvironmentVariable("QT_SCALE_FACTOR").toStdString() + ".png"));
             }
         }
@@ -645,6 +649,9 @@ namespace {
             phase = card ? card->findChild<QLabel*>(QStringLiteral("agentMessagePhase")) : nullptr;
             answer = card ? card->findChild<QPushButton*>(QStringLiteral("answerAsyncQuestion")) : nullptr;
             check(card && phase, "the original question rematerializes by stable identity after scrolling");
+            const auto* message =
+                card ? std::get_if<middle::AgentMessageData>(&qobject_cast<middle::ConversationCard*>(card)->data().payload) : nullptr;
+            check(message && message->text == item["text"].get<std::string>(), "reply lifecycle preserves the original question body");
             return;
         };
         static_cast<void>(takeActions(channels));
@@ -708,12 +715,11 @@ namespace {
             check(transition.command.has_value(), "answer uses ordinary prompt admission while the agent is active");
             spin();
             revealQuestion();
-            check(phase && phase->text() == QStringLiteral("Question · Sending…"),
+            check(phase && phase->text() == QStringLiteral("Question · Sending your answer…"),
                   "local admission updates the existing question header immediately");
             if (card) {
-                card->grab().save(QString::fromStdString("/tmp/codex/build/CodexUI/async-answer-state/sending-" +
-                                                         std::to_string(questions.size()) + "-" +
-                                                         qEnvironmentVariable("QT_SCALE_FACTOR").toStdString() + ".png"));
+                card->grab().save(QString::fromStdString(QDir::tempPath().toStdString() + "/sending-" + std::to_string(questions.size()) +
+                                                         "-" + qEnvironmentVariable("QT_SCALE_FACTOR").toStdString() + ".png"));
             }
             if (transition.command) {
                 const auto rejected = worker.completePrompt(transition.command->localPrompt, false, "Rejected for test");
@@ -726,10 +732,10 @@ namespace {
                     const auto accepted = worker.completePrompt(retry.command->localPrompt, true, {}, "turn");
                     spin();
                     revealQuestion();
-                    check(phase && phase->text() == QStringLiteral("Question · ✓ Answer sent"),
+                    check(phase && phase->text() == QStringLiteral("Question · ✓ Answered"),
                           "server acknowledgement marks the original card as answered");
                     if (card) {
-                        card->grab().save(QString::fromStdString("/tmp/codex/build/CodexUI/async-answer-state/answered-" +
+                        card->grab().save(QString::fromStdString(QDir::tempPath().toStdString() + "/answered-" +
                                                                  std::to_string(questions.size()) + "-" +
                                                                  qEnvironmentVariable("QT_SCALE_FACTOR").toStdString() + ".png"));
                     }
@@ -746,13 +752,13 @@ namespace {
                               {"content", nlohmann::json::array({{{"type", "text"}, {"text", fixtureAnswer}}})}}}});
                     spin();
                     revealQuestion();
-                    check(phase && phase->text() == QStringLiteral("Question · ✓ Answer sent"),
+                    check(phase && phase->text() == QStringLiteral("Question · ✓ Answered"),
                           "authoritative user-message reconciliation preserves answered status");
                     const auto echoFirst = worker.admitPrompt(prompts[0]);
                     if (echoFirst.command) {
                         spin();
                         revealQuestion();
-                        check(phase && phase->text() == QStringLiteral("Question · Sending…"),
+                        check(phase && phase->text() == QStringLiteral("Question · Sending your answer…"),
                               "an explicit repeat has its own pending delivery");
                         notify(worker,
                                "item/completed",
@@ -765,12 +771,12 @@ namespace {
                                   {"content", nlohmann::json::array({{{"type", "text"}, {"text", fixtureAnswer}}})}}}});
                         spin();
                         revealQuestion();
-                        check(phase && phase->text() == QStringLiteral("Question · ✓ Answer sent"),
+                        check(phase && phase->text() == QStringLiteral("Question · ✓ Answered"),
                               "authoritative echo confirms delivery before a delayed RPC result");
                         static_cast<void>(worker.completePrompt(echoFirst.command->localPrompt, false, "Late response"));
                         spin();
                         revealQuestion();
-                        check(phase && phase->text() == QStringLiteral("Question · ✓ Answer sent"),
+                        check(phase && phase->text() == QStringLiteral("Question · ✓ Answered"),
                               "confirmed history remains authoritative after a late RPC failure");
                     }
                 }

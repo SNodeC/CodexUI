@@ -103,6 +103,7 @@ export async function qualifyAsyncQuestions(devTools) {
         scroll.scrollTop=scroll.scrollHeight;await frame();
         const twoCard=()=>[...document.querySelectorAll('.conversation-card.agentMessage')].find(card=>card.textContent.includes('Merge the changes?'));
         const twoAnswer=()=>[...twoCard().querySelectorAll('button')].find(button=>button.textContent==='Answer…'||button.textContent==='Answer again…');
+        const originalQuestion=twoCard().querySelector('.safe-markdown').textContent;
         twoAnswer().click();await waitFor(()=>dialog()?.open);
         const fields=[...dialog().querySelectorAll('fieldset')];
         fields.forEach((field,index)=>[...field.querySelectorAll('input[type="radio"]')]
@@ -114,10 +115,13 @@ export async function qualifyAsyncQuestions(devTools) {
         const submitted=JSON.parse(reply.params.input[0].text.slice(34,-35));
         const twoQuestionsPreserved=submitted.length===2&&submitted.every((answer,index)=>answer.question===entry.questions[index].title
             &&answer.answer===entry.answer[String(index)].answers[0]&&JSON.parse(answer.questionItemId)[1]===two.id);
-        const sendingHeader=twoCard().querySelector('.card-phase').textContent==='Question · Sending…';
+        const sendingHeader=twoCard().querySelector('.card-phase').textContent==='Question · Sending your answer…';
         socket.receive({kind:'appserver',payload:{id:reply.id,result:{turnId:'question-turn'}}});await frame();
-        const acknowledgedHeader=twoCard().querySelector('.card-phase').textContent==='Question · ✓ Answer sent';
-        const boldAnswers=[...twoCard().querySelectorAll('strong')].map(element=>element.textContent).join('|')==='Hold|Production';
+        const acknowledgedHeader=twoCard().querySelector('.card-phase').textContent==='Question · ✓ Answered';
+        const questionUnchanged=twoCard().querySelector('.safe-markdown').textContent===originalQuestion;
+        const userReply=[...document.querySelectorAll('.conversation-card.localPrompt')].find(card=>card.textContent.includes('Merge the changes?'));
+        const boldAnswers=[...userReply.querySelectorAll('strong')].map(element=>element.textContent).join('|')==='Hold|Production';
+        const userAnswer=userReply.querySelector('.card-heading > span').textContent==='You'&&userReply.querySelector('.card-phase').textContent==='Answer';
         const answerAgain=twoAnswer().textContent==='Answer again…';
         const oldStyle=twoCard().getAttribute('style');
         const narrowStatus=[300,440,900].every(width=>{
@@ -128,7 +132,7 @@ export async function qualifyAsyncQuestions(devTools) {
         });
         if(oldStyle===null){twoCard().removeAttribute('style');}else{twoCard().setAttribute('style',oldStyle);}
         socket.send=original;
-        return {...visibilityChecks,questionStyle,finalRestored,modal,defaultChoice,cancelled,focusReturned,exclusive,chosen,draftRetained,pendingAnswerLabel,answerSurface,confirmedAnswerLabel,freeTextClearsChoice,staleRetained,independentChoices,twoQuestionsPreserved,sendingHeader,acknowledgedHeader,boldAnswers,answerAgain,narrowStatus};
+        return {...visibilityChecks,questionStyle,finalRestored,modal,defaultChoice,cancelled,focusReturned,exclusive,chosen,draftRetained,pendingAnswerLabel,answerSurface,confirmedAnswerLabel,freeTextClearsChoice,staleRetained,independentChoices,twoQuestionsPreserved,sendingHeader,acknowledgedHeader,questionUnchanged,userAnswer,boldAnswers,answerAgain,narrowStatus};
     })()`);
     console.log(JSON.stringify({asyncQuestionChecks: result}));
     for (const [name, passed] of Object.entries(result)) {

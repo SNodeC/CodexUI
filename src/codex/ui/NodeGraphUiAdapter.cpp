@@ -567,7 +567,7 @@ namespace codexui::codex::ui {
                     const bool cleared = questions && questions->asArray() && questions->asArray()->empty();
                     result.payload = AgentMessageData{
                         withTruncationNotice(nodegraph::messageText(state), graphOmittedTextBytes(state, "text"), "Codex response", true),
-                        asynchronous && !cleared && phase == "final_answer" ? "partial_answer" : phase,
+                        asynchronous && !cleared && phase == "final_answer" ? "commentary" : phase,
                         asynchronous && questions ? PendingRequestPolicy::asyncQuestionRequest(jsonFromValue(*questions)) : nullptr};
                     break;
                 }
@@ -812,17 +812,10 @@ namespace codexui::codex::ui {
                 const std::size_t count = std::ranges::count_if(message->answers, [](const auto& answer) {
                     return !answer.empty();
                 });
-                message->questionStatus = sending                     ? "Sending…"
-                                          : count == questions.size() ? "✓ Answer sent"
-                                          : count ? std::to_string(count) + "/" + std::to_string(questions.size()) + " answers sent"
+                message->questionStatus = sending                     ? "Sending your answer…"
+                                          : count == questions.size() ? "✓ Answered"
+                                          : count ? std::to_string(count) + "/" + std::to_string(questions.size()) + " answered"
                                                   : "";
-                if (count) {
-                    std::vector<nodegraph::QuestionReply> replies;
-                    for (std::size_t i = 0; i < questions.size(); ++i) {
-                        replies.push_back({{}, questions[i]["question"], message->answers[i]});
-                    }
-                    message->text = nodegraph::questionReplyMarkdown(replies);
-                }
             }
             if (key)
                 result.key = *key;

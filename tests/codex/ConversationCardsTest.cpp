@@ -5324,11 +5324,15 @@ bool testSharedPresentationContract() {
   };
   for (const auto &entry : contract.at("agentMessageCases")) {
       context = "agentMessageCases[" + entry.at("phase").get<std::string>() + " " + entry.value("delivery", "") + "]";
-      const auto data = projectedGenericCard({{"id", "phase"},
-                                              {"type", "agentMessage"},
-                                              {"phase", entry.at("phase")},
-                                              {"delivery", entry.value("delivery", nlohmann::json(nullptr))},
-                                              {"text", "Phase fixture"}});
+      auto item = nlohmann::json{{"id", "phase"},
+                                 {"type", "agentMessage"},
+                                 {"phase", entry.at("phase")},
+                                 {"delivery", entry.value("delivery", nlohmann::json(nullptr))},
+                                 {"text", "Phase fixture"}};
+      if (entry.contains("questions")) {
+          item["questions"] = entry["questions"];
+      }
+      const auto data = projectedGenericCard(item);
       passed &= check(data.has_value(), "agent message projects from protocol state");
       if (data) {
           const auto* message = std::get_if<AgentMessageData>(&data->payload);

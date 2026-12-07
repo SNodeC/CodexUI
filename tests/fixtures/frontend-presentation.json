@@ -244,7 +244,29 @@
     {
       "phase": "final_answer",
       "delivery": "async",
-      "expectedPhase": "partial_answer",
+      "expectedPhase": "commentary",
+      "label": "update",
+      "visibleWithoutUpdates": false
+    },
+    {
+      "phase": "final_answer",
+      "delivery": "async",
+      "questions": null,
+      "expectedPhase": "commentary",
+      "label": "update",
+      "visibleWithoutUpdates": false
+    },
+    {
+      "phase": "final_answer",
+      "delivery": "async",
+      "questions": [],
+      "expectedPhase": "final_answer",
+      "label": "final answer",
+      "visibleWithoutUpdates": true
+    },
+    {
+      "phase": "partial_answer",
+      "delivery": "async",
       "label": "partial answer",
       "visibleWithoutUpdates": true
     },

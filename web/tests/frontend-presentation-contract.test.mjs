@@ -415,7 +415,8 @@ for (const entry of contract.agentMessageCases) test(`agent message phase contra
     normalizer.serverNotification("thread/started", {thread: {id: "phase"}});
     normalizer.serverNotification("turn/started", {threadId: "phase", turn: {id: "turn"}});
     normalizer.serverNotification("item/completed", {threadId: "phase", turnId: "turn",
-        item: {id: "item", type: "agentMessage", phase: entry.phase, delivery: entry.delivery ?? null, text: "Phase fixture"}});
+        item: {id: "item", type: "agentMessage", phase: entry.phase, delivery: entry.delivery ?? null,
+            ...(Object.hasOwn(entry, "questions") ? {questions: entry.questions} : {}), text: "Phase fixture"}});
     const card = projectConversation(model.thread("phase"), [], 80, 0).sections[0].cards[0];
     assert.equal(card.payload.phase, entry.expectedPhase ?? entry.phase);
     const markup = renderToStaticMarkup(createElement(Card, {card, active: false, collapsed: false, onToggle() {}}));

@@ -40,8 +40,8 @@ function checkpointKind(section: TurnSection, card: VisibleCardData, opening: Vi
     if (section.turnId !== "") {
         if (card === opening && ((scope === "all" && !message && !reply) || scope === "turns")) {
             kind = "Opening";
-        } else if (message?.questionRequest && (scope === "all" || scope === "questions" || scope === "answers" && message.answers?.some(Boolean))) {
-            kind = message.answers?.some(Boolean) ? "Answer" : "Question";
+        } else if (message?.questionRequest && (scope === "all" || scope === "questions")) {
+            kind = "Question";
         } else if (message && !message.questionRequest && message.phase === "final_answer" && (scope === "all" || scope === "finalAnswers")) {
             kind = "Final answer";
         } else if (message && !message.questionRequest && message.phase === "partial_answer" && (scope === "all" || scope === "answers")) {
@@ -235,9 +235,11 @@ function authoritativeCard(identity: AuthoritativeItemKey, presentation: ItemPre
         kind = "agentMessage";
         const phase = stringMember(item, "phase");
         const asynchronous = stringMember(item, "delivery") === "async";
+        const questions = member(item, "questions");
+        const cleared = Array.isArray(questions) && questions.length === 0;
         payload = {text: withTruncationNotice(messageText(item), omittedTextBytes(presentation, "text"), "Codex response", true),
-            phase: asynchronous && phase === "final_answer" ? "partial_answer" : phase,
-            ...(asynchronous ? {questionRequest: asyncQuestionRequest(member(item, "questions"))} : {})} satisfies AgentMessageData;
+            phase: asynchronous && !cleared && phase === "final_answer" ? "commentary" : phase,
+            ...(asynchronous ? {questionRequest: asyncQuestionRequest(questions)} : {})} satisfies AgentMessageData;
     } else if (type === "commandExecution") {
         kind = "commandExecution";
         const outputField = stringMember(item, "aggregatedOutput") !== "" ? "aggregatedOutput" : "output";
@@ -380,8 +382,7 @@ export function projectConversation(
                 return reply?.question === question.question ? reply.answer : "";
             });
             const count = data.answers.filter(Boolean).length;
-            data.questionStatus = pending ? "Sending…" : count === questions.length ? "✓ Answer sent" : count ? `${count}/${questions.length} answers sent` : "";
-            if (count) { data.text = questionReplyText(questions.map((question, index) => ({questionItemId: "", question: question.question, answer: data.answers![index]!})), true); }
+            data.questionStatus = pending ? "Sending your answer…" : count === questions.length ? "✓ Answered" : count ? `${count}/${questions.length} answered` : "";
         }
     }
     nodes.sort((left, right) => left.position - right.position || left.tieBreaker - right.tieBreaker);

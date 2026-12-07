@@ -97,7 +97,7 @@
           "answers": [
             "Existing implementation"
           ],
-          "questionStatus": "✓ Answer sent"
+          "questionStatus": "✓ Answered"
         },
         {
           "id": "reply",
@@ -174,7 +174,6 @@
     ],
     "answers": [
       "two/partial",
-      "two/question",
       "two/reply",
       "reply-turn/opening"
     ],
@@ -294,7 +293,7 @@
       "anchor": "two/partial",
       "offset": 0,
       "direction": 1,
-      "target": "two/question"
+      "target": "two/reply"
     },
     {
       "scope": "all",
@@ -335,7 +334,6 @@
     ],
     "answers": [
       "two/partial",
-      "two/question",
       "two/reply",
       "reply-turn/opening"
     ],
@@ -354,7 +352,7 @@
     "two/update": "Update",
     "two/partial": "Answer",
     "two/steer": "Steering",
-    "two/question": "Answer",
+    "two/question": "Question",
     "two/reply": "Answer",
     "auto/update": "Update",
     "auto/final": "Final answer",
