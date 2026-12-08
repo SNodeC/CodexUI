@@ -2873,10 +2873,13 @@ bool checkpointNavigationUsesCardIdentity() {
                              list->topLevelItem(0)->text(2).contains("Which implementation should I use?") &&
                              list->topLevelItem(1)->text(2).contains("Which edge cases need checking?"),
                          "pending and answered questions have identifiable entries in the same outline");
-        result &=
-            expect(list->columnCount() == 3 && list->topLevelItem(0)->text(0) == "01 |" && list->topLevelItem(0)->text(1) == "Question" &&
-                       list->topLevelItem(1)->text(1) == "Answer" && list->columnWidth(2) >= list->viewport()->width() / 2,
-                   "compact number and action columns leave most popup width for message previews");
+        result &= expect(list->columnCount() == 3 && list->topLevelItemCount() == 2 && list->topLevelItem(0)->text(0) == "01 |",
+                         "the question outline has three columns and numbers its first entry");
+        result &= expect(list->topLevelItemCount() == 2 && list->topLevelItem(0)->text(1) == "Question" &&
+                             list->topLevelItem(1)->text(1) == "Question",
+                         "pending and answered question entries both retain the Question label");
+        result &= expect(list->columnWidth(2) >= list->viewport()->width() / 2,
+                         "message previews occupy at least half the popup width");
         scope->setCurrentIndex(0);
         settleNavigation();
         for (int row = 0; row < list->topLevelItemCount(); ++row) {
