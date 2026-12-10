@@ -756,8 +756,10 @@ const checkpointCheck = `(async()=>{
     const trigger=document.querySelector('.turn-outline > button'),menu=()=>document.querySelector('.turn-outline .menu-popover');
     const updates=document.querySelector('button[aria-label$="Codex update cards"]');
     if(updates.getAttribute('aria-pressed')!=='true'){updates.click();await frame();}
-    const open=async()=>{if(!menu().matches(':popover-open')){trigger.click();}await waitFor(()=>menu().querySelector('select'),'scope');await frame();};
-    const setScope=async value=>{await open();const select=menu().querySelector('select');select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));await frame();};
+    const open=async()=>{if(!menu().matches(':popover-open')){trigger.click();}await waitFor(()=>menu().querySelector('[aria-pressed]'),'scope');await frame();};
+    const setScope=async (...values)=>{await open();for(const button of menu().querySelectorAll('[aria-pressed]')){
+        if((button.getAttribute('aria-pressed')==='true')!==(values.includes('all')||values.includes(button.value))){button.click();await frame();}
+    }};
     const entries=()=>[...menu().querySelectorAll('button')].filter(button=>button.classList.contains('checkpoint-entry'));
     const key=id=>'item:'+contract.threadId.length+':'+contract.threadId+id.split('/').map(value=>value.length+':'+value).join('');
     const card=id=>[...document.querySelectorAll('.conversation-card')].find(card=>card.dataset.cardKey===key(id));
@@ -768,6 +770,10 @@ const checkpointCheck = `(async()=>{
         await setScope(scope);ordered&&=entries().length===expected.length;
         for(let index=0;index<expected.length;++index){const [turn,id]=expected[index].split('/'),item=contract.turns.find(value=>value.id===turn).cards.find(value=>value.id===id);ordered&&=entries()[index]?.title.endsWith(item.preview??item.questionRequest?.questions[0].question??item.text.trim().replace(/\\s+/gu,' '));}
     }
+    await setScope();
+    const emptySelection=menu().matches(':popover-open')&&entries().length===0&&document.querySelector('[aria-label="Next checkpoint"]').disabled&&document.querySelector('[aria-label^="Previous checkpoint"]').disabled;
+    await setScope('turns','answers');
+    const mixed=entries().length===contract.expected.all.filter(id=>contract.expected.turns.includes(id)||contract.expected.answers.includes(id)).length;
     await setScope('all');
     const columnDetails=entries().map(entry=>({cells:[...entry.children].map(cell=>({text:cell.textContent,width:cell.getBoundingClientRect().width})),width:entry.getBoundingClientRect().width}));
     const columns=entries().every((entry,index)=>{
@@ -816,10 +822,10 @@ const checkpointCheck = `(async()=>{
     await waitFor(()=>document.querySelector('.conversation-scroll').textContent.includes('The only update'),'hidden-only loaded');
     updates.click();await frame();const hiddenTrigger=document.querySelector('.turn-outline > button');
     const hiddenOnlySelector=!hiddenTrigger.disabled;hiddenTrigger.click();
-    await waitFor(()=>document.querySelector('.turn-outline select'),'hidden-only reveal');
+    await waitFor(()=>document.querySelector('.turn-outline [aria-pressed]'),'hidden-only reveal');
     const hiddenOnlyReveal=[...document.querySelectorAll('.turn-outline .menu-popover button')].some(button=>button.textContent.includes('Show updates'));
     document.querySelector('.turn-outline .menu-popover').hidePopover();updates.click();await frame();socket.send=original;
-    return {defaultAll,ordered,columns:columns||JSON.stringify(columnDetails),aligned,questionJump,promptJump,nextUpdate,nextFinal,nextSteering,streamingAnchor,expandsParent,explicitReveal,revealed,retainedFilter,hiddenOnlySelector,hiddenOnlyReveal};
+    return {emptySelection,mixed,defaultAll,ordered,columns:columns||JSON.stringify(columnDetails),aligned,questionJump,promptJump,nextUpdate,nextFinal,nextSteering,streamingAnchor,expandsParent,explicitReveal,revealed,retainedFilter,hiddenOnlySelector,hiddenOnlyReveal};
 })()`;
 const navigationCheck = `(async()=>{
     const contract=${JSON.stringify(navigationContract)};
@@ -858,9 +864,12 @@ const navigationCheck = `(async()=>{
     const next=navigation.querySelector('button[aria-label="Next checkpoint"]'),latest=navigation.querySelector(".conversation-latest");
     const trigger=navigation.querySelector(".turn-outline > button");
     const menu=()=>navigation.querySelector(".menu-popover");
-    trigger.click();await waitFor(()=>menu().querySelector('select'),'scope selector');
-    const scope=menu().querySelector('select');scope.value='turns';scope.dispatchEvent(new Event('change',{bubbles:true}));await frame();menu().hidePopover();await frame();
-    const entries=()=>[...menu().querySelectorAll("button")].filter(button=>!button.textContent.includes("earlier history"));
+    trigger.click();await waitFor(()=>menu().querySelector('[aria-pressed]'),'category switches');
+    for(const button of menu().querySelectorAll('[aria-pressed]')){
+        if((button.getAttribute('aria-pressed')==='true')!==(button.value==='turns')){button.click();await frame();}
+    }
+    menu().hidePopover();await frame();
+    const entries=()=>[...menu().querySelectorAll(".checkpoint-entry")];
     const open=async()=>{trigger.click();await waitFor(()=>menu().matches(":popover-open")&&entries().length>=4,"outline");await frame();};
     const jump=async index=>{await open();entries()[index].click();await frame();};
     const activeKey=()=>document.activeElement?.dataset.cardKey;
@@ -887,14 +896,14 @@ const navigationCheck = `(async()=>{
     const clampedUp=third!==last&&activeKey()===second;
     await open();
     const honestCount=menu().textContent.includes("4 loaded")&&!menu().textContent.includes(" of ");
-    const loadFirst=menu().querySelector("button").textContent.includes("Load earlier");
+    const loadFirst=menu().querySelector(":scope > button").textContent.includes("Load earlier");
     const selected=menu().querySelector('[aria-current="true"]');
     const selectedFocused=selected===document.activeElement;
     menu().dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
     const arrowFocus=document.activeElement!==selected;
     menu().hidePopover();await frame();
     await jump(3);const beforePaging=headerTop(last);
-    await open();menu().querySelector("button").click();
+    await open();menu().querySelector(":scope > button").click();
     await waitFor(()=>document.querySelectorAll(".turn-section").length===5,"earlier page");await frame();
     const pagingAnchor=Math.abs(headerTop(last)-beforePaging)<=1;
     const previousBeforeFirst=previous.getBoundingClientRect().left;
@@ -1036,6 +1045,46 @@ const turnRemovalCheck = `(async()=>{
     return result;
 })()`;
 
+async function checkHistoryNavigation(devTools) {
+    const navigation = await devTools.evaluate(navigationCheck);
+    for (const [name, value] of Object.entries(navigation)) {
+        assert.equal(value, name === "pages" ? 2 : true, `Thread navigation: ${name}`);
+    }
+    return navigation;
+}
+
+async function checkCategoryKeyboard(devTools) {
+    await devTools.evaluate(`document.querySelector('.turn-outline > button').click()`);
+    const selector = ".turn-outline button[value=turns]";
+    await waitUntil(devTools, `Boolean(document.querySelector('${selector}'))`, "keyboard checkpoint switches");
+    await devTools.evaluate(`document.querySelector('${selector}').focus()`);
+    for (const pressed of ["false", "true"]) {
+        for (const type of ["keyDown", "keyUp"]) {
+            await devTools.call("Input.dispatchKeyEvent", {type, key: " ", code: "Space", windowsVirtualKeyCode: 32});
+        }
+        assert.equal(await devTools.evaluate(`document.activeElement===document.querySelector('${selector}')&&document.activeElement.getAttribute('aria-pressed')==='${pressed}'`), true, "Space toggles one category and retains focus");
+    }
+    await devTools.evaluate(`(async () => {
+        for (const button of document.querySelectorAll('.checkpoint-categories button[aria-pressed=true]')) {
+            button.click();
+            await new Promise(requestAnimationFrame);
+        }
+        document.querySelector('.checkpoint-categories button[value=updates]').focus();
+    })()`);
+    for (const type of ["keyDown", "keyUp"]) {
+        await devTools.call("Input.dispatchKeyEvent", {type, key: " ", code: "Space", windowsVirtualKeyCode: 32});
+    }
+    assert.equal(await devTools.evaluate(`document.activeElement?.value === 'updates' &&
+        Boolean(document.querySelector('.checkpoint-entry[aria-current=true]'))`), true, "restoring the current row leaves focus on its category");
+    await devTools.evaluate(`(async () => {
+        for (const button of document.querySelectorAll('.checkpoint-categories button[aria-pressed=false]')) {
+            button.click();
+            await new Promise(requestAnimationFrame);
+        }
+    })()`);
+    await devTools.evaluate(`document.querySelector('.turn-outline .menu-popover').hidePopover()`);
+}
+
 const {server, url} = await staticServer();
 const profile = await mkdtemp(join(tmpdir(), "codexui-browser-qualification."));
 let chrome;
@@ -1082,6 +1131,7 @@ try {
         await devTools.evaluate(applicationProfileSetup);
         const checkpoints = await devTools.evaluate(checkpointCheck);
         console.log(JSON.stringify({checkpoints}));
+        await checkCategoryKeyboard(devTools);
         await devTools.evaluate(`globalThis.codexuiApplicationProfile.socket.send=globalThis.codexuiCheckpointFixtureSend;
             [...document.querySelectorAll('.thread-row')].find(row=>row.textContent.includes('Checkpoint fixture')).click()`);
         await waitUntil(devTools, `document.querySelectorAll('.turn-section').length===${checkpointContract.turns.length}`, "checkpoint screenshot fixture");
@@ -1097,6 +1147,8 @@ try {
             assert.equal(value, true, `Checkpoint navigation: ${name}`);
         }
 
+        await devTools.evaluate(`document.querySelector('.turn-outline .menu-popover').hidePopover()`);
+        await checkHistoryNavigation(devTools);
     } else if (process.env.CODEXUI_BROWSER_MCP_APPROVALS_ONLY) {
         await setWidth(devTools, 1280);
         await devTools.evaluate(applicationProfileSetup);
@@ -1349,21 +1401,9 @@ try {
         assert.equal(value, true, `Checkpoint navigation: ${name}`);
     }
     console.log(JSON.stringify({checkpoints}));
-    await devTools.evaluate(`document.querySelector('.turn-outline > button').click()`);
-    await waitUntil(devTools, `Boolean(document.querySelector('.turn-outline select'))`, "keyboard checkpoint scope");
-    await devTools.evaluate(`document.querySelector('.turn-outline select').focus()`);
-    await devTools.call("Input.dispatchKeyEvent", {type: "keyDown", key: "ArrowDown", windowsVirtualKeyCode: 40});
-    await devTools.call("Input.dispatchKeyEvent", {type: "keyUp", key: "ArrowDown", windowsVirtualKeyCode: 40});
-    assert.equal(await devTools.evaluate(`document.activeElement===document.querySelector('.turn-outline select')&&document.activeElement.value==='turns'`), true, "scope selector keeps native keyboard behavior");
-    await devTools.call("Input.dispatchKeyEvent", {type: "keyDown", key: "Home", windowsVirtualKeyCode: 36});
-    await devTools.call("Input.dispatchKeyEvent", {type: "keyUp", key: "Home", windowsVirtualKeyCode: 36});
-    assert.equal(await devTools.evaluate(`document.querySelector('.turn-outline select').value==='all'`), true, "keyboard restores All checkpoints");
-    await devTools.evaluate(`document.querySelector('.turn-outline .menu-popover').hidePopover()`);
+    await checkCategoryKeyboard(devTools);
 
-    const navigation = await devTools.evaluate(navigationCheck);
-    for (const [name, value] of Object.entries(navigation)) {
-        assert.equal(value, name === "pages" ? 2 : true, `Thread navigation: ${name}`);
-    }
+    const navigation = await checkHistoryNavigation(devTools);
     if (process.env.CODEXUI_TEST_EVIDENCE_DIR) {
         await mkdir(process.env.CODEXUI_TEST_EVIDENCE_DIR, {recursive: true});
         await devTools.call("Emulation.setDeviceMetricsOverride", {width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false});

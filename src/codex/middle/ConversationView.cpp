@@ -876,13 +876,12 @@ void ConversationView::setLoadMoreAction(std::function<void(bool)> action) {
     loadMoreAction_ = std::move(action);
 }
 
-std::optional<ConversationView::NavigationScope> ConversationView::checkpointKind(int position, NavigationScope scope) const {
+std::optional<ConversationView::NavigationScope> ConversationView::checkpointKind(int position, NavigationScopes scope) const {
     std::optional<NavigationScope> result;
     const auto* row = model_->row(position);
     if (row && row->presented && !row->card.turnId.empty()) {
         const auto section = sectionRanges_.find(row->sectionKey);
-        bool opening = section != sectionRanges_.end() &&
-                       row->stableKey == (section->second.root.empty() ? section->second.first : section->second.root);
+        bool opening = section != sectionRanges_.end() && row->stableKey == section->second.root;
         if (section != sectionRanges_.end() && section->second.root.empty()) {
             int previous = position - 1;
             while (previous >= 0 && model_->row(previous)->sectionKey == row->sectionKey && !model_->row(previous)->presented) {
@@ -894,33 +893,29 @@ std::optional<ConversationView::NavigationScope> ConversationView::checkpointKin
         const auto* local = std::get_if<LocalPromptData>(&row->card.payload);
         const auto* prompt = std::get_if<UserMessageData>(&row->card.payload);
         const bool reply = (prompt || local) && !nodegraph::questionReplies(prompt ? prompt->text : local->prompt).empty();
-        if (opening && ((scope == NavigationScope::All && !message && !reply) || scope == NavigationScope::Turns)) {
-            result = NavigationScope::Turns;
-        } else if (message && !message->questionRequest.is_null() &&
-                   (scope == NavigationScope::All || scope == NavigationScope::Questions)) {
-            result = NavigationScope::Questions;
-        } else if (message && message->questionRequest.is_null() && message->phase == "final_answer" &&
-                   (scope == NavigationScope::All || scope == NavigationScope::FinalAnswers)) {
-            result = NavigationScope::FinalAnswers;
-        } else if (message && message->questionRequest.is_null() && message->phase == "partial_answer" &&
-                   (scope == NavigationScope::All || scope == NavigationScope::Answers)) {
-            result = NavigationScope::Answers;
-        } else if (message && message->questionRequest.is_null() && message->phase != "final_answer" &&
-                   message->phase != "partial_answer" && (scope == NavigationScope::All || scope == NavigationScope::Updates)) {
-            result = NavigationScope::Updates;
-        } else if (reply && (!local || local->state != PromptState::Failed) &&
-                   (scope == NavigationScope::All || scope == NavigationScope::Answers)) {
-            result = NavigationScope::Answers;
-        } else if (row->nested && !reply &&
-                   (std::holds_alternative<UserMessageData>(row->card.payload) || (local && local->state != PromptState::Failed)) &&
-                   (scope == NavigationScope::All || scope == NavigationScope::Steering)) {
-            result = NavigationScope::Steering;
+        if (message) {
+            if (!message->questionRequest.is_null()) {
+                result = NavigationScope::Questions;
+            } else if (message->phase == "final_answer") {
+                result = NavigationScope::FinalAnswers;
+            } else {
+                result = message->phase == "partial_answer" ? NavigationScope::Answers : NavigationScope::Updates;
+            }
+        } else if ((prompt || local) && (!local || local->state != PromptState::Failed)) {
+            if (reply) {
+                result = NavigationScope::Answers;
+            } else if (row->nested && !opening) {
+                result = NavigationScope::Steering;
+            }
+        }
+        if (!result || !scope.testFlag(*result)) {
+            result = opening && scope.testFlag(NavigationScope::Turns) ? std::optional{NavigationScope::Turns} : std::nullopt;
         }
     }
     return result;
 }
 
-std::vector<ConversationView::CheckpointDestination> ConversationView::checkpointDestinations(NavigationScope scope) const {
+std::vector<ConversationView::CheckpointDestination> ConversationView::checkpointDestinations(NavigationScopes scope) const {
     std::vector<CheckpointDestination> result;
     int turn = 0;
     std::string previous;
@@ -956,9 +951,9 @@ std::vector<ConversationView::CheckpointDestination> ConversationView::checkpoin
     return result;
 }
 
-std::string ConversationView::navigationTarget(int direction, NavigationScope scope) const {
+std::string ConversationView::navigationTarget(int direction, NavigationScopes scope) const {
     std::string result;
-    if (!structuralStagingActive() && loadingThreadId_.empty()) {
+    if (scope && !structuralStagingActive() && loadingThreadId_.empty()) {
         const Anchor anchor = captureAnchor();
         const auto member = modelSectionRow(anchor.stableKey);
         if (member) {

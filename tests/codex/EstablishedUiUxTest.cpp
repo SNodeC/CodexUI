@@ -2770,7 +2770,7 @@ bool checkpointNavigationUsesCardIdentity() {
     region.showSidebar(false);
     region.showInspector(false);
     auto& view = region.conversation();
-    auto* scope = region.findChild<QComboBox*>("conversationNavigationScope");
+    const auto switches = region.findChildren<QToolButton*>("checkpointCategory");
     auto* trigger = region.findChild<QToolButton*>("conversationTurnOutline");
     auto* updates = region.findChild<QToolButton*>("conversationUpdatesToggle");
     auto* list = region.findChild<QTreeWidget*>("conversationTurnList");
@@ -2785,8 +2785,9 @@ bool checkpointNavigationUsesCardIdentity() {
             QCoreApplication::processEvents();
         }
     };
-    result &= expect(scope && trigger && updates && list && scope->currentIndex() == 0, "checkpoint UI defaults to All checkpoints");
-    if (scope && trigger && updates && list) {
+    result &= expect(switches.size() == 6 && trigger && updates && list && std::ranges::all_of(switches, &QToolButton::isChecked),
+                     "checkpoint UI defaults to All checkpoints");
+    if (switches.size() == 6 && trigger && updates && list) {
         updates->setChecked(true);
         view.beginThreadSelection(snapshot.threadId);
         static_cast<void>(view.reconcileStaged(snapshot));
@@ -2863,11 +2864,55 @@ bool checkpointNavigationUsesCardIdentity() {
         settleNavigation();
         result &= expect(updates->isChecked() && !view.checkpointDestinations(View::NavigationScope::Updates).empty(),
                          "reveal reuses the existing presentation toggle");
-        scope->setCurrentIndex(3);
+        const std::array<QString, 6> labels{
+            "Turn openings", "Codex updates", "Your steering", "Questions & answers", "Answers", "Final answers"};
+        const auto select = [&](int mask) {
+            for (auto* button : switches) {
+                const auto category = std::ranges::find(labels, button->accessibleName());
+                if (category != labels.end() && button->isChecked() != bool(mask & (1 << (category - labels.begin())))) {
+                    button->click();
+                }
+            }
+        };
+        auto* keyboardSwitch = switches.front();
+        keyboardSwitch->setFocus();
+        for (bool enabled : {false, true}) {
+            for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+                QKeyEvent space(type, Qt::Key_Space, Qt::NoModifier);
+                QApplication::sendEvent(keyboardSwitch, &space);
+            }
+            result &= expect(keyboardSwitch->hasFocus() && keyboardSwitch->isChecked() == enabled && list->isVisible(),
+                             "Space toggles the focused category without closing the outline or moving focus");
+        }
+        for (int mask = 0; mask < 64; ++mask) {
+            select(mask);
+            QStringList expected;
+            for (const auto& id : contract.at("expected").at("all")) {
+                bool included = false;
+                for (std::size_t index = 0; index < labels.size(); ++index) {
+                    const auto& ids = contract.at("expected").at(scopes[index + 1].first);
+                    included |= (mask & (1 << index)) && std::find(ids.begin(), ids.end(), id) != ids.end();
+                }
+                if (included) {
+                    expected.append(QString::fromStdString(keys.at(id.get<std::string>())));
+                }
+            }
+            QStringList actual;
+            for (int index = 0; index < list->topLevelItemCount(); ++index) {
+                actual.append(list->topLevelItem(index)->data(0, Qt::UserRole).toString());
+            }
+            result &= expect(list->isVisible() && actual == expected, "each combination shows the ordered union in the open outline");
+            if (mask == 0) {
+                result &= expect(!region.findChild<QToolButton*>("conversationPreviousTurn")->isEnabled() &&
+                                     !region.findChild<QToolButton*>("conversationNextTurn")->isEnabled() && trigger->isEnabled(),
+                                 "an empty selection disables adjacent navigation and keeps its category controls reachable");
+            }
+        }
+        select(1 << 2);
         settleNavigation();
         result &=
             expect(trigger->text() == "Your steering" && list->topLevelItemCount() == 2, "scope changes refresh the same bounded outline");
-        scope->setCurrentIndex(4);
+        select(1 << 3);
         settleNavigation();
         result &= expect(trigger->text() == "Questions && answers" && list->topLevelItemCount() == 2 &&
                              list->topLevelItem(0)->text(2).contains("Which implementation should I use?") &&
@@ -2880,7 +2925,7 @@ bool checkpointNavigationUsesCardIdentity() {
                          "pending and answered question entries both retain the Question label");
         result &= expect(list->columnWidth(2) >= list->viewport()->width() / 2,
                          "message previews occupy at least half the popup width");
-        scope->setCurrentIndex(0);
+        select(63);
         settleNavigation();
         for (int row = 0; row < list->topLevelItemCount(); ++row) {
             const auto* item = list->topLevelItem(row);
@@ -2975,10 +3020,10 @@ bool turnNavigationUsesTheExistingHeader() {
         result &= expect(first->isVisible() && !first->isEnabled() && latest->isVisible() && !latest->isEnabled(),
                          "empty navigation keeps both endpoint controls visible and disabled");
     }
-    auto* scope = region.findChild<QComboBox*>(QStringLiteral("conversationNavigationScope"));
-    result &= expect(scope && scope->currentIndex() == 0 && outline->text() == "All checkpoints", "All checkpoints is the default");
-    if (scope) {
-        scope->setCurrentIndex(1);
+    const auto switches = region.findChildren<QToolButton*>("checkpointCategory");
+    result &= expect(switches.size() == 6 && outline && outline->text() == "All checkpoints", "All checkpoints is the default");
+    for (auto* button : switches) {
+        button->setChecked(button->accessibleName() == "Turn openings");
     }
     ConversationSnapshot snapshot;
     snapshot.threadId = "header-navigation";

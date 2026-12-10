@@ -10,6 +10,7 @@
 #include "codex/nodegraph/NodeGraph.h"
 
 #include <QAbstractItemView>
+#include <QFlags>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -71,15 +72,24 @@ public:
   ~ConversationView() override;
 
   void setLoadMoreAction(std::function<void(bool)> action);
-  enum class NavigationScope { All, Turns, Updates, Steering, Questions, Answers, FinalAnswers };
+  enum class NavigationScope {
+      Turns = 1,
+      Updates = 2,
+      Steering = 4,
+      Questions = 8,
+      Answers = 16,
+      FinalAnswers = 32,
+      All = Turns | Updates | Steering | Questions | Answers | FinalAnswers
+  };
+  using NavigationScopes = QFlags<NavigationScope>;
   struct CheckpointDestination {
       std::string key;
       int turn;
       QString action;
       QString prompt;
   };
-  [[nodiscard]] std::vector<CheckpointDestination> checkpointDestinations(NavigationScope scope = NavigationScope::All) const;
-  [[nodiscard]] std::string navigationTarget(int direction = 0, NavigationScope scope = NavigationScope::All) const;
+  [[nodiscard]] std::vector<CheckpointDestination> checkpointDestinations(NavigationScopes scope = NavigationScope::All) const;
+  [[nodiscard]] std::string navigationTarget(int direction = 0, NavigationScopes scope = NavigationScope::All) const;
   void navigateToCheckpoint(const std::string& key, bool focus = true);
   void navigateToFirstTurn();
   void followLatest();
@@ -286,7 +296,7 @@ private:
   retainCardState(const std::string &threadId, const std::string &stableKey);
   void forgetCardPresentation(const std::string &threadId,
                               const std::string &stableKey);
-  [[nodiscard]] std::optional<NavigationScope> checkpointKind(int position, NavigationScope scope) const;
+  [[nodiscard]] std::optional<NavigationScope> checkpointKind(int position, NavigationScopes scope) const;
   [[nodiscard]] bool rowPresented(int row) const;
   [[nodiscard]] static bool hasTurnSurface(const SectionRange &section);
   [[nodiscard]] int rowSpacing(int row) const;

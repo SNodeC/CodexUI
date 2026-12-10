@@ -28,40 +28,47 @@ export function turnOpenings(sections: readonly TurnSection[]): VisibleCardData[
     return result;
 }
 
-export const CheckpointScopes = {all: "All checkpoints", turns: "Turn openings", updates: "Codex updates", steering: "Your steering", questions: "Questions & answers", answers: "Answers", finalAnswers: "Final answers"} as const;
-export type CheckpointScope = keyof typeof CheckpointScopes;
+export const CheckpointCategories = {
+    turns: {label: "Turn openings", icon: "⚑", action: "Opening"},
+    updates: {label: "Codex updates", icon: "…", action: "Update"},
+    steering: {label: "Your steering", icon: "↪", action: "Steering"},
+    questions: {label: "Questions & answers", icon: "?", action: "Question"},
+    answers: {label: "Answers", icon: "↩", action: "Answer"},
+    finalAnswers: {label: "Final answers", icon: "✓", action: "Final answer"},
+} as const;
+export type CheckpointCategory = keyof typeof CheckpointCategories;
+export const allCheckpointCategories = Object.keys(CheckpointCategories) as CheckpointCategory[];
 
-function checkpointKind(section: TurnSection, card: VisibleCardData, opening: VisibleCardData | undefined, scope: CheckpointScope): string | undefined {
+function checkpointKind(section: TurnSection, card: VisibleCardData, opening: VisibleCardData | undefined, scope: readonly CheckpointCategory[]) {
     const message = card.kind === "agentMessage" ? card.payload as AgentMessageData : undefined;
     const prompt = card.kind === "userMessage" ? (card.payload as UserMessageData).text
         : card.kind === "localPrompt" ? (card.payload as LocalPromptData).prompt : undefined;
     const reply = prompt !== undefined && questionReplies(prompt).length > 0;
-    let kind: string | undefined;
+    let kind: CheckpointCategory | undefined;
     if (section.turnId !== "") {
-        if (card === opening && ((scope === "all" && !message && !reply) || scope === "turns")) {
-            kind = "Opening";
-        } else if (message?.questionRequest && (scope === "all" || scope === "questions")) {
-            kind = "Question";
-        } else if (message && !message.questionRequest && message.phase === "final_answer" && (scope === "all" || scope === "finalAnswers")) {
-            kind = "Final answer";
-        } else if (message && !message.questionRequest && message.phase === "partial_answer" && (scope === "all" || scope === "answers")) {
-            kind = "Answer";
-        } else if (message && !message.questionRequest && !["final_answer", "partial_answer"].includes(message.phase)
-            && (scope === "all" || scope === "updates")) {
-            kind = "Update";
-        } else if (reply
-            && !(card.kind === "localPrompt" && (card.payload as LocalPromptData).state === "failed") && (scope === "all" || scope === "answers")) {
-            kind = "Answer";
-        } else if (section.rootCardKey && card !== opening && !reply && (card.kind === "userMessage"
-            || card.kind === "localPrompt" && (card.payload as LocalPromptData).state !== "failed")
-            && (scope === "all" || scope === "steering")) {
-            kind = "Steering";
+        if (message) {
+            if (message.questionRequest) {
+                kind = "questions";
+            } else if (message.phase === "final_answer") {
+                kind = "finalAnswers";
+            } else {
+                kind = message.phase === "partial_answer" ? "answers" : "updates";
+            }
+        } else if (prompt !== undefined && !(card.kind === "localPrompt" && (card.payload as LocalPromptData).state === "failed")) {
+            if (reply) {
+                kind = "answers";
+            } else if (section.rootCardKey && card !== opening) {
+                kind = "steering";
+            }
+        }
+        if (!kind || !scope.includes(kind)) {
+            kind = card === opening && scope.includes("turns") ? "turns" : undefined;
         }
     }
     return kind;
 }
 
-export function checkpointDestinations(sections: readonly TurnSection[], scope: CheckpointScope = "all") {
+export function checkpointDestinations(sections: readonly TurnSection[], scope: readonly CheckpointCategory[] = allCheckpointCategories) {
     const result: {card: VisibleCardData; turn: number; action: string; preview: string; label: string}[] = [];
     for (const [index, section] of sections.filter(section => section.turnId !== "").entries()) {
         const opening = turnOpenings([section])[0];
@@ -74,20 +81,21 @@ export function checkpointDestinations(sections: readonly TurnSection[], scope: 
                         || (card.payload as AgentMessageData).text : "Turn without an opening prompt";
                 const replies = questionReplies(text);
                 const preview = (replies.length ? questionReplyText(replies, true) : text).trim().replace(/\s+/gu, " ") || "Attachment prompt";
-                result.push({card, turn: index + 1, action: kind, preview, label: `${String(index + 1).padStart(2, "0")} | ${kind} ${preview}`});
+                const action = CheckpointCategories[kind].action;
+                result.push({card, turn: index + 1, action, preview, label: `${String(index + 1).padStart(2, "0")} | ${action} ${preview}`});
             }
         }
     }
     return result;
 }
 
-export function checkpointNavigationTarget(sections: readonly TurnSection[], scope: CheckpointScope,
+export function checkpointNavigationTarget(sections: readonly TurnSection[], scope: readonly CheckpointCategory[],
     anchor: {cardKey: string; pixelOffset: number} | undefined, direction: number, atBottom = false): VisibleCardData | undefined {
     let sectionIndex = sections.findIndex(section => section.cards.some(card => stableKey(card.key) === anchor?.cardKey));
     let position = sectionIndex < 0 ? -1 : sections[sectionIndex]!.cards.findIndex(card => stableKey(card.key) === anchor?.cardKey);
     const atStart = anchor !== undefined && (Math.abs(anchor.pixelOffset) <= 1 || (atBottom && anchor.pixelOffset >= 0));
     let result: VisibleCardData | undefined;
-    if (sectionIndex >= 0 || direction > 0) {
+    if (scope.length && (sectionIndex >= 0 || direction > 0)) {
         sectionIndex = Math.max(0, sectionIndex);
         position += direction > 0 ? 1 : direction < 0 && atStart ? -1 : 0;
         while (sectionIndex >= 0 && sectionIndex < sections.length && !result) {

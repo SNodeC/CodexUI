@@ -10,9 +10,9 @@ import {
     foldedCardScrollTop, nestedScrollConsumes,
     pendingDecisionOptions, pendingRequestDetails, pendingResponse, stableKey, stringMember,
     isEmptyStatus, isWorkingStatus, projectTurnPlan, settingDraftFor, settingPresentation, settingPromptOptions, statusTone,
-    statusToken, trimTrailingEmptyLines, turnSettingCatalog, turnOpenings, CheckpointScopes, checkpointDestinations, checkpointNavigationTarget,
+    statusToken, trimTrailingEmptyLines, turnSettingCatalog, turnOpenings, CheckpointCategories, allCheckpointCategories, checkpointDestinations, checkpointNavigationTarget,
 } from "../index.js";
-import type {CheckpointScope, ConversationViewportAnchor, PendingRequestPresentation, SettingCatalog, SettingDraft, SettingField, SettingPresentation, ThreadPresentation} from "../index.js";
+import type {CheckpointCategory, ConversationViewportAnchor, PendingRequestPresentation, SettingCatalog, SettingDraft, SettingField, SettingPresentation, ThreadPresentation} from "../index.js";
 import type {
     AgentActivityData, CommandExecutionData, FileChangesData, LocalPromptData,
     ReasoningData, UserMessageData, AgentMessageData, GenericActivityData,
@@ -1155,7 +1155,10 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
         };
     }, [presentationKey, snapshot.selectedThreadLoading, threadTransitionActive]);
     const [presentation, setPresentation] = useState(storedConversationPresentation);
-    const [checkpointScope, setCheckpointScope] = useState<CheckpointScope>("all");
+    const [checkpointScope, setCheckpointScope] = useState<readonly CheckpointCategory[]>(allCheckpointCategories);
+    const scopeLabel = checkpointScope.length === allCheckpointCategories.length ? "All checkpoints"
+        : checkpointScope.length === 1 ? CheckpointCategories[checkpointScope[0]!].label
+        : checkpointScope.length === 0 ? "No categories" : `${checkpointScope.length} categories`;
     const authored = session.composerDrafts.get(presentationKey);
     const prompt = authored?.text ?? "";
     const attachments = authored?.attachments ?? (projectionId === DraftThreadId ? snapshot.newThreadDraft?.attachments ?? [] : []);
@@ -1400,21 +1403,26 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
             <div className="conversation-lockup"><div className="thread-heading-context"><h1>{thread?.title ?? (projectionId === DraftThreadId ? snapshot.newThreadDraft?.name || "New thread" : "Select a thread")}</h1>
                 {thread && <span className={`conversation-state ${statusTone(thread.status)}`}>{displayStatus(thread.status)}</span>}
                 <div className="turn-navigation" aria-label="Checkpoint navigation">
-                    <button aria-label="Previous checkpoint; current checkpoint opening when inside it" data-tooltip="Previous checkpoint / checkpoint opening" disabled={!navigationEnabled || Boolean(navigation.anchor && !checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, -1, atBottom))} onClick={() => navigateAdjacent(-1)}>↑</button>
-                    <Menu key={`turns:${presentationKey}:${threadTransitionActive}`} className="turn-outline" label={CheckpointScopes[checkpointScope]} disabled={!navigationEnabled}>{() => {
+                    <button aria-label="Previous checkpoint; current checkpoint opening when inside it" data-tooltip="Previous checkpoint / checkpoint opening" disabled={!navigationEnabled || !checkpointScope.length || Boolean(navigation.anchor && !checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, -1, atBottom))} onClick={() => navigateAdjacent(-1)}>↑</button>
+                    <Menu key={`turns:${presentationKey}:${threadTransitionActive}`} className="turn-outline" label={scopeLabel} disabled={!navigationEnabled}>{() => {
                         const destinations = checkpointDestinations(loadedSections(), checkpointScope);
                         const current = checkpointNavigationTarget(loadedSections(), checkpointScope, navigation.anchor, 0, atBottom);
                         const selectedKey = current ? stableKey(current.key) : "";
-                        return <><label>Checkpoint type <select aria-label="Checkpoint type" value={checkpointScope}
-                            onChange={event => setCheckpointScope(event.target.value as CheckpointScope)}>
-                            {Object.entries(CheckpointScopes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-                            {!presentation.showCodexUpdates && ["all", "updates"].includes(checkpointScope) && <button onClick={() => updatePresentation({showCodexUpdates: true})}>Codex updates are hidden — Show updates</button>}
+                        return <><div className="checkpoint-categories" role="group" aria-label="Checkpoint categories" onClick={event => event.stopPropagation()}>
+                            {allCheckpointCategories.map(category => {
+                                const {label, icon} = CheckpointCategories[category];
+                                return <button key={category} value={category} data-tooltip={label} title={label} aria-label={label} aria-pressed={checkpointScope.includes(category)}
+                                    onClick={() => setCheckpointScope(current => current.includes(category)
+                                        ? current.filter(item => item !== category) : [...current, category])}>{icon}</button>;
+                            })}
+                        </div>
+                            {!presentation.showCodexUpdates && checkpointScope.includes("updates") && <button onClick={() => updatePresentation({showCodexUpdates: true})}>Codex updates are hidden — Show updates</button>}
                             <div className="turn-outline-count">{destinations.length} loaded{thread?.historyHasMore ? " · earlier available" : ""}</div>
                             {conversation.hasMore && <button disabled={historyPagePending} onClick={loadEarlier}>{historyPagePending ? "Loading earlier history…" : "Load earlier history"}</button>}
                             {destinations.map(({card, turn, action, preview, label}) => <button className="checkpoint-entry" aria-label={label} key={stableKey(card.key)} aria-current={stableKey(card.key) === selectedKey ? "true" : undefined}
-                                autoFocus={stableKey(card.key) === selectedKey} onClick={() => navigateTo(card)} title={label}><span style={{fontWeight: action === "Opening" ? "bold" : undefined}}>{String(turn).padStart(2, "0")} |</span><strong>{action}</strong><span>{preview}</span></button>)}</>;
+                                onClick={() => navigateTo(card)} title={label}><span style={{fontWeight: action === "Opening" ? "bold" : undefined}}>{String(turn).padStart(2, "0")} |</span><strong>{action}</strong><span>{preview}</span></button>)}</>;
                     }}</Menu>
-                    <button aria-label="Next checkpoint" data-tooltip="Next checkpoint" disabled={!navigationEnabled || Boolean(navigation.anchor && !checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, 1, atBottom))} onClick={() => navigateAdjacent(1)}>↓</button>
+                    <button aria-label="Next checkpoint" data-tooltip="Next checkpoint" disabled={!navigationEnabled || !checkpointScope.length || Boolean(navigation.anchor && !checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, 1, atBottom))} onClick={() => navigateAdjacent(1)}>↓</button>
                     <button aria-label="First turn; load earlier history if needed" data-tooltip={historyPagePending ? "Loading earlier history…" : "First turn"} disabled={!navigationEnabled || historyLoading || (!conversation.hasMore && (openingCards.length === 0 || atFirstOpening))} onClick={() => navigateTo(turnOpenings(loadedSections())[0], true)}>↥</button>
                     <button className="conversation-latest" disabled={navigation.following || !navigationEnabled} aria-label="Latest output; resume following" data-tooltip="Latest output / resume following" onClick={() => {
                         pendingGeometry.current = {presentationKey, following: true, anchor: undefined, focus: true};
@@ -1518,16 +1526,19 @@ function Menu({label, className, children, disabled = false, context, onClose, r
             element.style.left = Math.max(0, Math.min(context.x, innerWidth - rect.width)) + "px";
             element.style.top = Math.max(0, Math.min(context.y, innerHeight - rect.height)) + "px";
             element.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-        } else if (element) { element.style.left = ""; element.style.top = ""; }
+        } else if (element) {
+            element.style.left = ""; element.style.top = "";
+            if (open) { element.querySelector<HTMLElement>('[aria-current="true"]')?.focus(); }
+        }
     }, [context, open]);
     useEffect(() => { if (disabled) { popover.current?.hidePopover(); } }, [disabled]);
     return <div className={className + (context ? " context-open" : "")}><button type="button" disabled={disabled} aria-haspopup={role === "menu" ? "menu" : undefined} {...{popovertarget: id}}>{label}</button><div ref={popover} id={id} className="menu-popover" {...{popover: "auto"}} role={role} aria-label={label} onWheel={event => event.stopPropagation()} onClick={event => { if ((event.target as HTMLElement).closest("button")) { event.currentTarget.hidePopover(); } }}
         onKeyDown={event => {
             if (role === "menu" && event.key === "Escape") {
                 event.preventDefault(); event.stopPropagation(); event.currentTarget.hidePopover();
-            } else if (typeof children === "function" && !(event.target as HTMLElement).closest("select, input, textarea")
+            } else if (typeof children === "function" && !(event.target as HTMLElement).closest("select, input, textarea, [aria-pressed]")
                 && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
-                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled, [aria-pressed])")];
                 const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
                 const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : current + (event.key === "ArrowUp" ? -1 : 1);
                 buttons[Math.max(0, Math.min(buttons.length - 1, next))]?.focus();

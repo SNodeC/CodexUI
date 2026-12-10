@@ -5,7 +5,7 @@ import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {App} from "../dist/app/App.js";
 import {BrowserFrontendSession, ConversationViewportState, PresentationModel, ProtocolNormalizer,
-    projectConversation, stableKey, turnOpenings, checkpointDestinations, checkpointNavigationTarget} from "../dist/index.js";
+    projectConversation, stableKey, turnOpenings, allCheckpointCategories, checkpointDestinations, checkpointNavigationTarget} from "../dist/index.js";
 
 const contract = JSON.parse(readFileSync(new URL("../../tests/fixtures/conversation-navigation.json", import.meta.url), "utf8"));
 
@@ -29,7 +29,7 @@ function fixture() {
 function turnNavigationTarget(openings, turnId, atOpening, direction) {
     const sections = openings.map(card => ({turnId: card.turnId, cards: [card]}));
     const card = openings.find(card => card.turnId === turnId);
-    return card ? checkpointNavigationTarget(sections, "turns", {cardKey: stableKey(card.key), pixelOffset: atOpening ? 0 : -20}, direction) : undefined;
+    return card ? checkpointNavigationTarget(sections, ["turns"], {cardKey: stableKey(card.key), pixelOffset: atOpening ? 0 : -20}, direction) : undefined;
 }
 
 for (const transition of contract.transitions) {
@@ -97,10 +97,11 @@ export function checkpointSections() {
         return {key: turn.id, turnId: turn.id, rootCardKey: cards[0].kind === "userMessage" ? cards[0].key : undefined, cards};
     });
 }
+const categoriesFor = name => name === "all" ? allCheckpointCategories : [name];
 const checkpointId = card => card ? `${card.turnId}/${card.itemId}` : null;
 for (const [scope, expected] of Object.entries(checkpointContract.expected)) {
     test(`checkpoint differential outline: ${scope}`, () => {
-        const destinations = checkpointDestinations(checkpointSections(), scope);
+        const destinations = checkpointDestinations(checkpointSections(), categoriesFor(scope));
         assert.deepEqual(destinations.map(({card}) => checkpointId(card)), expected);
         assert.equal(new Set(destinations.map(({card}) => stableKey(card.key))).size, destinations.length);
         assert(destinations.every(({card, action}) => action === (scope === "turns" ? "Opening" : checkpointContract.actions[checkpointId(card)])));
@@ -109,10 +110,28 @@ for (const [scope, expected] of Object.entries(checkpointContract.expected)) {
             || label.includes(card.payload.questionRequest.questions[0].question)), "question text identifies pending and answered checkpoints");
     });
 }
+test("all 64 category selections navigate their ordered union", () => {
+    const sections = checkpointSections(), expected = checkpointContract.expected;
+    for (let mask = 0; mask < 64; ++mask) {
+        const selected = allCheckpointCategories.filter((_, index) => mask & (1 << index));
+        const ids = expected.all.filter(id => selected.some(category => expected[category].includes(id)));
+        assert.deepEqual(checkpointDestinations(sections, selected).map(({card}) => checkpointId(card)), ids);
+        for (const card of sections.flatMap(section => section.cards)) {
+            const index = expected.all.indexOf(checkpointId(card));
+            if (index >= 0) {
+                const anchor = {cardKey: stableKey(card.key), pixelOffset: 0};
+                assert.equal(checkpointId(checkpointNavigationTarget(sections, selected, anchor, -1)),
+                    expected.all.slice(0, index).findLast(id => ids.includes(id)) ?? null);
+                assert.equal(checkpointId(checkpointNavigationTarget(sections, selected, anchor, 1)),
+                    expected.all.slice(index + 1).find(id => ids.includes(id)) ?? null);
+            }
+        }
+    }
+});
 for (const query of checkpointContract.queries) {
     test(`checkpoint differential jump: ${query.scope} ${query.anchor} ${query.offset} ${query.direction}`, () => {
         const sections = checkpointSections(), card = sections.flatMap(section => section.cards).find(card => checkpointId(card) === query.anchor);
-        assert.equal(checkpointId(checkpointNavigationTarget(sections, query.scope,
+        assert.equal(checkpointId(checkpointNavigationTarget(sections, categoriesFor(query.scope),
             {cardKey: stableKey(card.key), pixelOffset: query.offset}, query.direction)), query.target);
     });
 }
@@ -121,15 +140,15 @@ test("checkpoint filters respect visible data and pending steering semantics", (
     const steering = sections[0].cards.find(card => card.itemId === "steer");
     const queued = {...steering, kind: "localPrompt", itemId: "local", key: {...steering.key, itemId: "local"}, payload: {prompt: "Pending steering", state: "queued"}};
     sections[0].cards.push(queued);
-    assert.equal(checkpointDestinations(sections, "steering").at(1).card, queued);
+    assert.equal(checkpointDestinations(sections, ["steering"]).at(1).card, queued);
     queued.payload.state = "failed";
-    assert.equal(checkpointDestinations(sections, "steering").length, 2);
+    assert.equal(checkpointDestinations(sections, ["steering"]).length, 2);
     sections[0].cards[1].payload.questionRequest = {questions: [{question: "Extra question"}]};
-    assert.equal(checkpointDestinations(sections, "questions").length, 3, "pending and answered questions remain checkpoints");
-    assert.equal(checkpointDestinations(sections, "updates").length, 2, "async questions are not Codex updates");
+    assert.equal(checkpointDestinations(sections, ["questions"]).length, 3, "pending and answered questions remain checkpoints");
+    assert.equal(checkpointDestinations(sections, ["updates"]).length, 2, "async questions are not Codex updates");
     for (const section of sections) { section.cards = section.cards.filter(card => card.kind !== "agentMessage" || card.payload.questionRequest || ["final_answer", "partial_answer"].includes(card.payload.phase)); }
-    assert.deepEqual(checkpointDestinations(sections, "updates"), []);
-    assert.equal(checkpointNavigationTarget(sections, "updates", undefined, 1), undefined);
+    assert.deepEqual(checkpointDestinations(sections, ["updates"]), []);
+    assert.equal(checkpointNavigationTarget(sections, ["updates"], undefined, 1), undefined);
     assert.deepEqual(checkpointDestinations([]), []);
 });
 
@@ -137,7 +156,7 @@ for (const [scope, expected] of Object.entries(checkpointContract.hiddenUpdates)
     test(`checkpoint differential hidden updates: ${scope}`, () => {
         const sections = checkpointSections().map(section => ({...section,
             cards: section.cards.filter(card => card.kind !== "agentMessage" || card.payload.questionRequest || ["final_answer", "partial_answer"].includes(card.payload.phase))}));
-        assert.deepEqual(checkpointDestinations(sections, scope).map(({card}) => checkpointId(card)), expected);
+        assert.deepEqual(checkpointDestinations(sections, categoriesFor(scope)).map(({card}) => checkpointId(card)), expected);
     });
 }
 
