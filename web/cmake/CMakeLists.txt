@@ -2,7 +2,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 project(CodexWebBuild LANGUAGES NONE)
-find_package(AISuiteFrontend 1.0 CONFIG REQUIRED)
+find_package(AISuiteFrontend 1 CONFIG REQUIRED)
 find_program(CODEXUI_WEB_NPM NAMES npm npm.cmd REQUIRED)
 get_filename_component(web_source "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(web_work "${CMAKE_CURRENT_BINARY_DIR}/web")
