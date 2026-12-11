@@ -96,4 +96,4 @@ For native execution, return to [First run](../../README.md#first-run); qualific
 
 ### Dependency version scope
 
-The documented development build uses dependency default-branch source and records the resolved revisions. `find_package(snodec 5.0.0)` requires a compatible 5.x CMake package. Use the same SNode.C installation for AISuite and CodexUI.
+The documented development build uses dependency default-branch source and records the resolved revisions. CodexUI requires AISuite 2.x and SNode.C 5.x. Use the same SNode.C installation for AISuite and CodexUI.
