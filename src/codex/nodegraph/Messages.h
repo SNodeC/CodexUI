@@ -95,7 +95,6 @@ enum class RuntimeActionKind : std::uint8_t {
     Disconnect,
     Reconnect,
     ConfigureConnection,
-    Observations,
     ClaimController,
     ReleaseController,
     RefreshCatalogs,

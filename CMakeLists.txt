@@ -252,8 +252,6 @@ add_library(
     src/codex/AttachmentDraft.h
     src/codex/ConnectionDialog.cpp
     src/codex/ConnectionDialog.h
-    src/codex/ObservationDialog.cpp
-    src/codex/ObservationDialog.h
     src/codex/FrontendSession.cpp
     src/codex/FrontendSession.h
     src/codex/ForkNaming.h

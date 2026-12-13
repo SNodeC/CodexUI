@@ -340,8 +340,6 @@ runtimeActionDiagnosticSubject(nodegraph::RuntimeActionKind kind) {
           return "connection/reconnect";
       case ConfigureConnection:
           return "connection/configure";
-      case Observations:
-          return "local/observations";
       case ClaimController:
           return "connection/controller/claim";
       case ReleaseController:
@@ -1176,15 +1174,6 @@ int runClientRuntime(Configuration &configuration, nodegraph::NodeGraph &graph,
   };
 
   codex::frontend::CodexBridge sdk({});
-  sdk.observations().onChange([&](const auto& status, const auto* observation) {
-      std::optional<std::string> preview;
-      if (!status.active() || status.state == "checking" || status.state == "draining") {
-          preview = "";
-      } else if (observation) {
-          preview = observation->content;
-      }
-      static_cast<void>(workerLogic.observations(decodedObject(sdk.observations().report()), std::move(preview)));
-  });
   ProtocolDiagnosticEmitter protocolDiagnostics;
   const auto rejectNodeAction =
       [&channels, &protocolDiagnostics, &showNotice,
@@ -1723,7 +1712,6 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                                    std::string disconnectReason = {}) {
     if (shutdownRequested || transitionPending)
       return;
-    sdk.observations().suspend();
     desiredConnected = connectAfterwards;
     pendingSelection = std::move(selection);
     if (!selectedFlow ||
@@ -1771,9 +1759,6 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
     if (shutdownRequested)
       return;
     shutdownRequested = true;
-    if (sdk.observations().status().active()) {
-        sdk.observations().disable();
-    }
     transitionPending = false;
     desiredConnected = false;
     connection.shutdown();
@@ -3479,45 +3464,6 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
   const auto dispatchRuntimeAction = [&](nodegraph::RuntimeAction action) {
     using enum nodegraph::RuntimeActionKind;
     switch (action.kind) {
-    case Observations: {
-        const auto params = jsonObject(std::move(action.payload));
-        const auto op = params.value("action", "");
-        auto& events = sdk.observations();
-        const auto state = currentNodeState(currentNode({nodegraph::NodeKind::Connection, "connection"}));
-        const auto revision = [&](std::string_view key) {
-            return state ? nodegraph::unsignedIntegerFromValue(valueMember(*state, key)).value_or(0) : 0;
-        };
-        if (op == "disable") {
-            events.disable();
-        } else if (op == "suspend") {
-            events.suspend();
-        } else if (!sdk.isController() || !sdk.providerReady() || params.value("controller", std::uint64_t{}) != revision("controllerRevision") ||
-                   params.value("provider", std::uint64_t{}) != revision("providerAuthorityRevision")) {
-            showNotice("Observation authority changed. Check the connection and controller.");
-        } else if (op == "resume") {
-            events.resume();
-        } else {
-            const auto id = params.value("conversation", "");
-            if (id.empty() || id == "new") {
-                showNotice("Select a conversation or enter its exact ID.");
-            } else if (op == "load") {
-                dispatchRequest<codex::generated::client_requests::ThreadRead>(
-                    sdk, {{"threadId", id}, {"includeTurns", true}}, workerLogic, {}, [&, id](RequestOutcome result) {
-                        if (!result.ok || result.threadId != id) {
-                            showNotice("Conversation ID unavailable.");
-                        }
-                    });
-            } else if (op == "enable") {
-                events.enable({.conversation = id,
-                               .source = {params.at("server"), params.at("topic"), params.at("waitMs"), params.at("retained")},
-                               .policy = params.at("policy"),
-                               .maxBytes = params.at("maxBytes"),
-                               .maxAgeMs = params.at("maxAgeMs"),
-                               .intervalMs = params.at("intervalMs")});
-            }
-        }
-        break;
-    }
     case RefreshThreadGroups:
       refreshThreadGroups();
       return;

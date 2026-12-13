@@ -8327,146 +8327,6 @@ void turnRemovalConfirmationTargetsTheCapturedTurn(Configuration& configuration)
 } // namespace
 } // namespace codexui::codex
 
-namespace codexui::codex {
-    static void observationHandover(Configuration& configuration) {
-        FrontendSession session(configuration);
-        ShellWidget shell(session);
-        shell.setStyleSheet(UiStyle::applicationStyleSheet());
-        shell.resize(1360, 850);
-        session.start(true);
-        shell.show();
-        auto* list = shell.findChild<QTreeWidget*>("threadList");
-        const auto thread = qEnvironmentVariable("CODEXUI_OBSERVATION_THREAD").toStdString();
-        const auto button = [&](QString label) {
-            QPushButton* found = nullptr;
-            for (auto* candidate : shell.findChildren<QPushButton*>()) {
-                if (candidate->text() == label && candidate->isVisible() && candidate->isEnabled()) {
-                    found = candidate;
-                }
-            }
-            return found;
-        };
-        const auto click = [&](const QString& name) {
-            if (spinUntil([&] { return button(name) != nullptr; }, 4000)) {
-                auto* target = button(name);
-                target->setFocus();
-                if (name == "Resume") {
-                    QKeyEvent press(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
-                    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
-                    QApplication::sendEvent(target, &press);
-                    QApplication::sendEvent(target, &release);
-                } else {
-                    const auto center = target->rect().center();
-                    const auto global = target->mapToGlobal(center);
-                    QMouseEvent press(QEvent::MouseButtonPress, center, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                    QMouseEvent release(QEvent::MouseButtonRelease, center, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                    QApplication::sendEvent(target, &press);
-                    QApplication::sendEvent(target, &release);
-                }
-            } else {
-                require(false, name.toStdString());
-            }
-        };
-        const auto capture = [&](QWidget& widget, const QString& phase) {
-            const auto directory = qEnvironmentVariable("CODEXUI_OBSERVATION_CAPTURES");
-            if (!directory.isEmpty()) {
-                require(widget.grab().save(directory + "/" + phase + ".png"), "capture");
-            }
-        };
-        click("Claim control");
-        require(spinUntil([&] { return button("Release control") != nullptr; }), "interactive controller acquired");
-        auto* open = shell.findChild<QAction*>("externalObservations");
-        if (open && list && !threadItem(list, thread)) {
-            open->trigger();
-            spin();
-            auto* dialog = shell.findChild<QDialog*>("observationDialog");
-            require(dialog != nullptr, "explicit ID lookup available");
-            if (dialog) {
-                dialog->findChild<QLineEdit*>("eventConversation")->setText(QString::fromStdString(thread));
-                require(spinUntil([&] { return button("Load by ID") != nullptr; }, 4000), "provider ready for ID lookup");
-                capture(*dialog, "load");
-                click("Load by ID");
-                require(spinUntil([&] { return threadItem(list, thread) != nullptr; }, 4000), "tool-only thread loaded by ID");
-                dialog->close();
-                spin();
-            }
-        }
-        require(list && threadItem(list, thread), "controller sees the same runtime conversation");
-        if (list && selectThread(list, thread)) {
-            spin();
-            capture(shell, "shell");
-            auto* action = shell.findChild<QAction*>("externalObservations");
-            require(action && action->isEnabled(), "observation action available");
-            if (action) {
-                action->trigger();
-                spin();
-                auto* dialog = shell.findChild<QDialog*>("observationDialog");
-                require(dialog && dialog->isVisible(), "observation dialog opens");
-                if (dialog) {
-                    const auto status = [&] { return dialog->findChild<QLabel*>("observationStatus")->text(); };
-                    const auto expect = [&](const QString& message) {
-                        if (!spinUntil([&] { return status().contains(message, Qt::CaseInsensitive); }, 5000)) {
-                            std::cerr << "Actual observation status " << status().toStdString() << '\n';
-                            require(false, message.toStdString());
-                        }
-                    };
-                    dialog->findChild<QLineEdit*>("eventServer")->setText("mqtt");
-                    dialog->findChild<QLineEdit*>("eventTopic")->setText("test/in");
-                    dialog->findChild<QComboBox*>("eventPolicy")->setCurrentIndex(1);
-                    if (qEnvironmentVariableIsSet("CODEXUI_OBSERVATION_LARGE")) {
-                        auto font = dialog->font();
-                        font.setPointSize(15);
-                        dialog->setFont(font);
-                        dialog->resize(480, 720);
-                        spin();
-                    }
-                    require(spinUntil([&] { return button("Enable") != nullptr; }, 4000) && !button("Resume"),
-                            "only explicit enable available before authorization");
-                    const auto id = dialog->findChild<QLineEdit*>("eventConversation")->text().toStdString();
-                    require(id == thread, "exact selected conversation is visible");
-                    for (auto* control : dialog->findChildren<QPushButton*>()) {
-                        require(control->height() >= 30 && dialog->rect().contains(control->mapTo(dialog, control->rect().center())),
-                                "stable visible button hit geometry");
-                    }
-                    capture(*dialog, "configure");
-                    QElapsedTimer latency;
-                    latency.start();
-                    click("Enable");
-                    expect("receiving");
-                    std::cout << "Enable to reception " << latency.elapsed() << " ms" << std::endl;
-                    capture(*dialog, "receiving");
-                    std::cout << "interactive ready" << std::endl;
-                    expect("inserted 1");
-                    auto* preview = dialog->findChild<QPlainTextEdit*>("eventPreview");
-                    require(preview && preview->toPlainText().contains("interactive-input"), "external context preview");
-                    capture(*dialog, "context");
-                    click("Suspend");
-                    expect("suspended");
-                    require(preview->toPlainText().isEmpty() && button("Release control") && threadItem(list, thread),
-                            "suspension clears external data and preserves normal conversation control");
-                    capture(*dialog, "suspended");
-                    click("Resume");
-                    expect("receiving");
-                    click("Release control");
-                    require(spinUntil([&] { return button("Claim control") != nullptr; }), "interactive controller released");
-                    std::cout << "interactive released" << std::endl;
-                    expect("stale 1");
-                    require(preview->toPlainText().isEmpty() && !button("Resume"), "no stale preview or observer resume");
-                    capture(*dialog, "revoked");
-                    click("Disable");
-                    expect("disabled");
-                    capture(*dialog, "disabled");
-                    require(preview && preview->toPlainText().isEmpty(), "disabled preview cleared");
-                    dialog->close();
-                }
-            }
-        } else {
-            require(false, "select the existing conversation");
-        }
-        session.shutdown();
-    }
-} // namespace codexui::codex
-
 int main(int argc, char **argv) {
   QTemporaryDir preferences;
   codexui::codex::require(preferences.isValid(), "shell test preferences have an isolated writable directory");
@@ -8480,12 +8340,9 @@ int main(int argc, char **argv) {
   const bool scrollOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SUBMIT_SCROLL_ONLY");
   const bool selectionOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SELECTION_ONLY");
   const bool routingOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_ROUTING_ONLY");
-  const bool handover = qEnvironmentVariableIsSet("CODEXUI_OBSERVATION_THREAD");
-  const bool inspectionOnly = handover || scrollOnly || selectionOnly || routingOnly || qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") ||
+  const bool inspectionOnly = scrollOnly || selectionOnly || routingOnly || qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") ||
                               qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY");
-  if (handover) {
-      observationHandover(*configuration);
-  } else if (routingOnly) {
+  if (routingOnly) {
       turnRemovalConfirmationTargetsTheCapturedTurn(*configuration);
       conversationPresentationBurstIsFrameBounded(*configuration);
       requestAncestorMoveRetainsVisibleInteractionIdentity(*configuration);

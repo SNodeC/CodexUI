@@ -9,7 +9,6 @@
 #include "codex/FrontendSession.h"
 #include "codex/NewThreadDialog.h"
 #include "codex/NodeGraphJson.h"
-#include "codex/ObservationDialog.h"
 #include "codex/PendingRequestDialog.h"
 #include "codex/PendingRequestPolicy.h"
 #include "codex/TurnSettingsPolicy.h"
@@ -425,9 +424,6 @@ namespace codexui::codex {
             bool recoveryOnly = false;
             std::string role;
             std::string providerState;
-            nlohmann::json observations = nlohmann::json::object();
-            std::uint64_t controllerRevision = 0;
-            std::uint64_t providerRevision = 0;
             std::string selectedTransport;
             std::string workspace;
             std::string workspaceChangeUnavailable;
@@ -642,7 +638,6 @@ namespace codexui::codex {
         QAction* disconnectAction = nullptr;
         QAction* reconnectAction = nullptr;
         QPushButton* controllerButton = nullptr;
-        QPointer<ObservationDialog> observationDialog;
         QFrame* globalStatusDot = nullptr;
         QLabel* globalStatusLabel = nullptr;
         UiStyle::TokenUsageLabel* overallTokens = nullptr;
@@ -724,31 +719,6 @@ namespace codexui::codex {
             action.payload = objectFromJson(*retainedConnectionSelection);
             static_cast<void>(sendRuntimeAction(std::move(action), QStringLiteral("Connection settings were not sent; try again.")));
         });
-        auto* observations = connectionMenu->addAction(QStringLiteral("External observations…"), owner, [this] {
-            if (observationDialog) {
-                observationDialog->raise();
-                observationDialog->activateWindow();
-            } else if (renderedChrome) {
-                auto settings = renderedChrome->observations;
-                if (settings.value("state", "disabled") == "disabled" && boundGraphThread) {
-                    settings["conversation"] = boundGraphThread->id().canonical;
-                }
-                observationDialog = new ObservationDialog(settings, [this](nlohmann::json params) {
-                    if (renderedChrome) {
-                        params["controller"] = renderedChrome->controllerRevision;
-                        params["provider"] = renderedChrome->providerRevision;
-                        nodegraph::RuntimeAction action;
-                        action.kind = nodegraph::RuntimeActionKind::Observations;
-                        action.payload = objectFromJson(params);
-                        static_cast<void>(sendRuntimeAction(std::move(action), QStringLiteral("Observation request was not admitted.")));
-                    }
-                }, owner);
-                observationDialog->present(renderedChrome->observations, renderedChrome->canControl, {});
-                observationDialog->show();
-                render();
-            }
-        });
-        observations->setObjectName("externalObservations");
         connectionMenu->addSeparator();
         connectAction = connectionMenu->addAction(QStringLiteral("Connect"), owner, [this] {
             static_cast<void>(sendRuntimeAction({nodegraph::RuntimeActionKind::Connect, {}, {}, {}, {}},
@@ -2032,7 +2002,6 @@ namespace codexui::codex {
 
     void ShellWidget::Impl::render(const ui::PendingRequestsSummary* projectedRequests) {
         ShellChromeValues values;
-        std::string observationPreview;
         values.title = "Select a thread";
         values.workspace = "No workspace";
 
@@ -2051,14 +2020,6 @@ namespace codexui::codex {
                 values.role = exactStringFromValue(valueMember(*state, "role"));
                 values.providerState = exactStringFromValue(valueMember(*state, "providerState"));
                 values.canControl = ui::NodeGraphUiAdapter::canControlRequests(*read);
-                values.controllerRevision = nodegraph::unsignedIntegerFromValue(valueMember(*state, "controllerRevision")).value_or(0);
-                values.providerRevision = nodegraph::unsignedIntegerFromValue(valueMember(*state, "providerAuthorityRevision")).value_or(0);
-                if (const auto* report = valueMember(*state, "observations")) {
-                    values.observations = jsonFromValue(*report);
-                    if (values.canControl && observationDialog) {
-                        observationPreview = exactStringFromValue(valueMember(*state, "observationPreview"));
-                    }
-                }
                 if (const nodegraph::Value* settings = valueMember(*state, "settings")) {
                     if (const auto* object = settings->asObject()) {
                         const std::string selected = exactStringFromValue(valueMember(*object, "selected"));
@@ -2170,9 +2131,6 @@ namespace codexui::codex {
         if (values.canControl && renderedChrome && !renderedChrome->canControl && boundGraphThread && !values.recoveryOnly) {
             hydrateSelectedThreadIfNeeded(boundGraphThread);
         }
-        if (observationDialog) {
-            observationDialog->present(values.observations, values.canControl, text(observationPreview));
-        }
         const bool chromeChanged = !renderedChrome || *renderedChrome != values;
         if (!chromeChanged)
             return;
@@ -2267,13 +2225,6 @@ namespace codexui::codex {
         } else if (status.totalPending != 0) {
             globalStatus = QStringLiteral("Attention required");
             globalTone = QStringLiteral("warning");
-        }
-        const auto phase = status.observations.value("state", "disabled");
-        if (phase != "disabled" && globalStatus == QStringLiteral("Ready")) {
-            globalStatus = QStringLiteral("MQTT · ") + text(phase);
-            if (phase == "suspended") {
-                globalTone = QStringLiteral("warning");
-            }
         }
         setStatusTone(globalStatusDot, globalTone, globalStatusLabel);
         setStatusLabelText(globalStatusLabel, globalStatus);

@@ -97,7 +97,6 @@ public:
       std::optional<std::string> providerState, std::string detail = {});
 
   [[nodiscard]] ChannelSendStatus connectionSettings(Value::Object settings);
-  [[nodiscard]] ChannelSendStatus observations(Value::Object status, std::optional<std::string> preview);
   // Current paging/capability facts, owned by the worker, projected by Qt.
   [[nodiscard]] ChannelSendStatus threadBrowserState(std::string key,
                                                      Value::Object fields);
