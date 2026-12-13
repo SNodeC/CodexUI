@@ -22,8 +22,6 @@ Use **Account / Sign in** on a profile card or its Details page to authenticate 
 
 **Start & open** checks the owners, starts missing managed components in dependency order, waits for bridge protocol/provider readiness, and reads the account state. A signed-out profile stays at setup so it can be authenticated first. Click **Open CodexUI** explicitly to browse without signing in; model requests require the appropriate credentials. **Show CodexUI** activates the profile's existing window. Each UI process retains its own event loop and existing session runtime. Readiness monitoring uses the existing bridge client as an observer and releases control before launching the UI.
 
-For an existing supervised MQTT deployment, reuse its bridge as **Started externally**. Follow the [native controller handover](interaction-guide.md#take-over-a-running-controller) to bind a conversation explicitly. The manager continues to launch the UI and probe readiness without taking over observation handling.
-
 ## Sign in and account status
 
 ![Profile sign-in dialog using a simulated device-code login](../media/codex-manager-authentication.png)

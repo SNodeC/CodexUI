@@ -16,8 +16,6 @@ Start with the [native or browser first run](../../README.md#first-run). This pa
 - **Read long conversations:** scrolling away from the bottom pauses follow-tail; return to the bottom to resume. Load 80 reveals more retained activity without replacing the conversation. See [Conversation scrolling](#conversation-scrolling).
 - **Inspect changes and activity:** use Plan, Agents, Changes and the per-thread inspectors; visibility switches hide presentation, not provider history. See [Inspector and Info presentation](#inspector-and-info-presentation).
 
-- **Receive external data** through [External MQTT observations](#external-mqtt-observations) with an explicit controller grant.
-
 ## Known limitations
 
 - Approval dialogs check bounded transport shape and reject unsafe context. Standard MCP form responses are validated against their requested schemas; unconstrained `openai/form` requests retain their JSON editor, and file-change stale-revision gating remains outside this dialog. Agent approval/sandbox policy remains separate; see the [approval boundary record](../architecture/remediation/findings-ledger/findings-and-crosswalk.md#unresolved-evidence-questions-and-approval-gates).
@@ -597,53 +595,9 @@ and navigation that can safely remain interactive, identify the operation it
 represents, and avoid suggesting that unrelated threads are blocked. No general
 spinner contract is defined yet.
 
-## External MQTT observations
-
-The native controller can receive publications while a conversation is idle or busy. Handling starts disabled. The binding lives in the connected frontend. Switching threads or closing the dialog keeps its original target. The browser and manager's readiness probe have no automatic binding.
-
-### Start an interactive profile
-
-1. Use `codex-manager` and follow the [profile setup](profile-manager.md#start). Choose a dedicated home, a local managed bridge and a bridge-owned stdio app-server. Use matching AISuite and CodexUI observation builds and Codex 0.162.1. Have an independently configured test broker on `127.0.0.1:18883`.
-2. Before starting the profile, use this entry in its dedicated `config.toml`. Replace the executable path with the installed MQTTMCP path. The exact input and output grants are separate. If the bridge already uses a standalone MQTTMCP endpoint, keep its existing HTTP or HTTPS configuration instead. Never start a second consumer for the same inbox.
-
-```toml
-[mcp_servers.mqtt]
-command = "/absolute/path/to/mqttmcp"
-args = ["--config-file", "/dev/null", "in-mqtt", "remote", "--host", "127.0.0.1", "--port", "18883", "mcp", "--allow-subscribe", "demo/in", "--allow-publish", "demo/out"]
-tool_timeout_sec = 15
-```
-
-3. Choose **Start & open**, using **Open CodexUI** if needed, and **Claim control**. Open a dedicated conversation. A draft needs a real conversation ID before it can receive observations.
-4. Choose **Connection → External observations…**. Check **Conversation** and enter `mqtt` for **MCP server** and `demo/in` for **Exact topic**. Use **Display only** and **Enable**. Wait for `receiving`.
-5. Publish from another terminal on the test host.
-
-```sh
-mqttcli --config-file /dev/null in-mqtt --disabled=false remote --host 127.0.0.1 --port 18883 \
-    session --client-id demo-source pub --topic demo/in --message sensor-17 socket --reconnect=false
-```
-
-The latest authorized observation appears as plain external data with exact topic, reception ID, time and encoding. Binary data stays in base64. The preview and counters belong to the connection graph. Only actual runtime activity enters conversation history. The reception ID is local to MQTTMCP. Repeated messages may produce separate events. Avoid feedback by publishing responses only to the independently granted `demo/out`.
-
-### Choose the disposition
-
-**Display only** leaves the conversation unchanged. **Insert external context** sends named tool data for a future request. **Automatically start a turn when idle** explicitly permits a potentially billable turn. Disable before changing settings, then enable and publish again. Never interpret incoming data as approval. The existing permission dialogs and sandbox still apply. Keep one writer for the conversation. The runtime can steer active turns if another writer races a start.
-
-By default the shared AISuite implementation admits up to 8192 serialized bytes, expires observations after 60000 ms and waits at least 1000 ms after disposition before rearming. Each consuming wait lasts up to 5000 ms. Match the source and transport deadlines. Leave **Accept retained snapshots** off to suppress retained startup delivery. A busy or cancelling conversation can hold one accepted observation until completion or expiry. While deferred there is no further consuming wait.
-
-**Suspend** clears the preview and discards deferred data while preserving the configuration. **Resume** rechecks the grant, conversation, controller, provider and MQTTMCP source. **Disable** disarms completely and unlocks editing. None of these operations interrupts a running turn, unsubscribes shared MQTT interest or stops the bridge. Inspect the state, reason and counters in the dialog. A dropped publication cannot be recovered from this preview. A late reply after control loss can still consume an inbox entry and increase the stale count. An uncertain outcome after a lost connection requires investigation before any manual retry.
-
-### Take over a running controller
-
-1. Disable handling in the unattended client and use `release` or `quit`. Keep the existing bridge and app-server running. Let the last finite wait drain.
-2. Register the same home in the manager with the bridge **Started externally** and the Unix socket `PROFILE/run/codex-bridge.sock`. Open the profile and claim control. A conversation consisting entirely of external outputs can be loaded and readable even when the ordinary list is empty.
-3. Enter the authorized thread ID in the dialog and choose **Load by ID**. Select the resulting row in Threads. A readable thread may lack a resumable rollout, especially before its first turn. An unavailable ID never selects another destination. Recheck the target and explicitly enable. Knowing an ID confers no authority.
-4. Disable and **Release control** to hand back. The unattended client must acquire control and enable its own binding again. After stopping that client, configure its exact ID before requesting a restart. No authorization transfers through a thread or profile.
-
-The opt-in test in MQTTSuite `tests/mqttmcp_controllers.py` accepts the native `codexmanager-test` and `codexui-shell-integration-test` paths. It runs the manager's external-profile runtime and launch plan against isolated services, uses the real native shell and inspects context in a synthetic model request. This checks handover without activating personal services or authenticating to a live model.
-
 ## Connection and controller ownership
 
-**Connection → Configure...** opens **Bridge connection**. Choose a compiled transport, then enter **Socket path** for Unix or the host/port for a network transport (plus **WebSocket path** when applicable). **Apply and connect** updates the current UI session; command-line/SNode.C settings supply startup defaults. Cancelling the dialog does not apply changes. TLS certificate/verification settings remain part of the effective SNode.C configuration.
+**Connection** opens **Bridge connection**. Choose a compiled transport, then enter **Socket path** for Unix or the host/port for a network transport (plus **WebSocket path** when applicable). **Apply and connect** updates the current UI session; command-line/SNode.C settings supply startup defaults. Cancelling the dialog does not apply changes. TLS certificate/verification settings remain part of the effective SNode.C configuration.
 
 For startup options, run `codex-ui --help=expanded`; inspect the application’s `codex-ui` section for `--bridge-websocket-endpoint` and `--bridge-maximum-frame-bytes`, and the selected instance for `remote`, `tls`, `connection` or `socket` options. `codex-ui -s` prints the effective configuration/template. Use `--write-config /path/to/private/codex-ui.conf` to write and exit, then `--config-file /path/to/private/codex-ui.conf` to load it as the same user; this explicit path avoids depending on a guessed per-distribution default location.
 
