@@ -614,7 +614,7 @@ tool_timeout_sec = 15
 ```
 
 3. Choose **Start & open**, using **Open CodexUI** if needed, and **Claim control**. Open a dedicated conversation. A draft needs a real conversation ID before it can receive observations.
-4. Choose **Connection → External observations…**. Check **Conversation** and enter `mqtt` for **MCP server** and `demo/in` for **Exact topic**. Use **Display only** and **Enable**. Wait for `receiving`.
+4. Open the connection menu at the top right, labelled with the transport such as **Unix socket**, and choose **External observations…**. Check **Conversation** and enter `mqtt` for **MCP server** and `demo/in` for **Exact topic**. Use **Display only** and **Enable**. Wait for `receiving`.
 5. Publish from another terminal on the test host.
 
 ```sh
@@ -636,14 +636,14 @@ By default the shared AISuite implementation admits up to 8192 serialized bytes,
 
 1. Disable handling in the unattended client and use `release` or `quit`. Keep the existing bridge and app-server running. Let the last finite wait drain.
 2. Register the same home in the manager with the bridge **Started externally** and the Unix socket `PROFILE/run/codex-bridge.sock`. Open the profile and claim control. A conversation consisting entirely of external outputs can be loaded and readable even when the ordinary list is empty.
-3. Enter the authorized thread ID in the dialog and choose **Load by ID**. Select the resulting row in Threads. A readable thread may lack a resumable rollout, especially before its first turn. An unavailable ID never selects another destination. Recheck the target and explicitly enable. Knowing an ID confers no authority.
+3. Enter the authorized thread ID in the dialog and choose **Load by ID**. This retrieves metadata only. Select the resulting row in Threads to load history. A readable thread may lack a resumable rollout, especially before its first turn. An unavailable ID never selects another destination. Recheck the target and explicitly enable. Knowing an ID confers no authority.
 4. Disable and **Release control** to hand back. The unattended client must acquire control and enable its own binding again. After stopping that client, configure its exact ID before requesting a restart. No authorization transfers through a thread or profile.
 
 The opt-in test in MQTTSuite `tests/mqttmcp_controllers.py` accepts the native `codexmanager-test` and `codexui-shell-integration-test` paths. It runs the manager's external-profile runtime and launch plan against isolated services, uses the real native shell and inspects context in a synthetic model request. This checks handover without activating personal services or authenticating to a live model.
 
 ## Connection and controller ownership
 
-**Connection → Configure...** opens **Bridge connection**. Choose a compiled transport, then enter **Socket path** for Unix or the host/port for a network transport (plus **WebSocket path** when applicable). **Apply and connect** updates the current UI session; command-line/SNode.C settings supply startup defaults. Cancelling the dialog does not apply changes. TLS certificate/verification settings remain part of the effective SNode.C configuration.
+**Configure...** on the transport menu opens **Bridge connection**. Choose a compiled transport, then enter **Socket path** for Unix or the host/port for a network transport (plus **WebSocket path** when applicable). **Apply and connect** updates the current UI session; command-line/SNode.C settings supply startup defaults. Cancelling the dialog does not apply changes. TLS certificate/verification settings remain part of the effective SNode.C configuration.
 
 For startup options, run `codex-ui --help=expanded`; inspect the application’s `codex-ui` section for `--bridge-websocket-endpoint` and `--bridge-maximum-frame-bytes`, and the selected instance for `remote`, `tls`, `connection` or `socket` options. `codex-ui -s` prints the effective configuration/template. Use `--write-config /path/to/private/codex-ui.conf` to write and exit, then `--config-file /path/to/private/codex-ui.conf` to load it as the same user; this explicit path avoids depending on a guessed per-distribution default location.
 
