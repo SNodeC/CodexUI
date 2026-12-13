@@ -453,6 +453,9 @@ ChannelSendStatus WorkerLogic::bridgeState(
               }
           }
       }
+      if (exactStringFromValue(valueMember(*write.state(connection), "role")) != role) {
+          write.setField(connection, "controllerRevision", Value(write.revision() + 1));
+      }
       write.setField(connection, "role", Value(std::move(role)));
       write.setField(connection, "controllerConnectionId",
                      Value(std::move(controllerConnectionId)));
@@ -470,6 +473,20 @@ ChannelSendStatus WorkerLogic::bridgeState(
   }
   change.providerAuthorityRevision = providerAuthorityRevision;
   return publish(std::move(change));
+}
+
+ChannelSendStatus WorkerLogic::observations(Value::Object status, std::optional<std::string> preview) {
+    GraphChange change;
+    {
+        auto write = graph_.write();
+        const auto connection = connectionNode(write);
+        write.setField(connection, "observations", Value(std::move(status)));
+        if (preview) {
+            write.setField(connection, "observationPreview", Value(std::move(*preview)));
+        }
+        change = write.finish();
+    }
+    return publish(std::move(change));
 }
 
 ChannelSendStatus WorkerLogic::connectionSettings(Value::Object settings) {

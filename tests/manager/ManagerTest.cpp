@@ -292,6 +292,28 @@ namespace {
 class ManagerTest final : public QObject {
     Q_OBJECT
 private slots:
+    void observationHandover() {
+        if (!qEnvironmentVariableIsSet("CODEXUI_OBSERVATION_SHELL")) {
+            QSKIP("Opt-in isolated MQTTMCP controller handover");
+        }
+        auto profile = Profile::create("Observation handover");
+        profile.bridge.ownership = Ownership::External;
+        profile.codexHome = qEnvironmentVariable("CODEX_HOME");
+        profile.frontend.socketPath = qEnvironmentVariable("XDG_RUNTIME_DIR") + "/codex-bridge.sock";
+        profile.uiExecutable = qEnvironmentVariable("CODEXUI_OBSERVATION_SHELL");
+        ProfileRuntime runtime(profile);
+        runtime.start(false);
+        QTRY_VERIFY_WITH_TIMEOUT(runtime.ready(), 10000);
+        const auto command = LaunchPlan::forProfile(profile).ui.command;
+        QProcess shell;
+        shell.setProcessChannelMode(QProcess::ForwardedChannels);
+        shell.start(command.program, command.arguments);
+        QVERIFY(shell.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(shell.state(), QProcess::NotRunning, 30000);
+        QCOMPARE(shell.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(shell.exitCode(), 0);
+        QVERIFY(runtime.ready());
+    }
     void deletionRejectsSharedSettings() {
         FixtureTools tools;
         auto p = Profile::create("Owner");
