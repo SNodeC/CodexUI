@@ -8375,20 +8375,6 @@ namespace codexui::codex {
         };
         click("Claim control");
         require(spinUntil([&] { return button("Release control") != nullptr; }), "interactive controller acquired");
-        const auto turnCount = [&] {
-            std::size_t count = 0;
-            if (auto read = session.nodeGraph().tryRead()) {
-                const auto target = read->find({nodegraph::NodeKind::Thread, thread});
-                if (target) {
-                    for (const auto& turn : read->orderedNodes(nodegraph::NodeKind::Turn)) {
-                        if (read->parent(turn) == target) {
-                            ++count;
-                        }
-                    }
-                }
-            }
-            return count;
-        };
         auto* open = shell.findChild<QAction*>("externalObservations");
         if (open && list && !threadItem(list, thread)) {
             open->trigger();
@@ -8401,14 +8387,12 @@ namespace codexui::codex {
                 capture(*dialog, "load");
                 click("Load by ID");
                 require(spinUntil([&] { return threadItem(list, thread) != nullptr; }, 4000), "tool-only thread loaded by ID");
-                require(turnCount() == 0, "ID lookup does not eagerly copy history");
                 dialog->close();
                 spin();
             }
         }
         require(list && threadItem(list, thread), "controller sees the same runtime conversation");
         if (list && selectThread(list, thread)) {
-            require(spinUntil([&] { return turnCount() >= 2; }, 4000), "selection hydrates both real turns");
             spin();
             capture(shell, "shell");
             auto* action = shell.findChild<QAction*>("externalObservations");

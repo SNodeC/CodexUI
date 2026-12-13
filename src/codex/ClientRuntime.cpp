@@ -3501,19 +3501,11 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
             if (id.empty() || id == "new") {
                 showNotice("Select a conversation or enter its exact ID.");
             } else if (op == "load") {
-                dispatchRequestHandled<codex::generated::client_requests::ThreadRead>(
-                    sdk, {{"threadId", id}, {"includeTurns", false}}, workerLogic, {},
-                    [](const nodegraph::ProtocolRequestId&) {},
-                    [&, id](RequestOutcome result, nodegraph::DecodedMessage decoded) {
-                        if (result.ok && result.threadId == id) {
-                            // Selection owns paged history. This read only admits the browser row.
-                            decoded.payload.insert_or_assign("includeTurns", nodegraph::Value(false));
-                        } else {
-                            decoded.kind = nodegraph::DecodedMessageKind::ClientError;
-                            decoded.payload = {};
+                dispatchRequest<codex::generated::client_requests::ThreadRead>(
+                    sdk, {{"threadId", id}, {"includeTurns", true}}, workerLogic, {}, [&, id](RequestOutcome result) {
+                        if (!result.ok || result.threadId != id) {
                             showNotice("Conversation ID unavailable.");
                         }
-                        static_cast<void>(workerLogic.applyDetailed(std::move(decoded)));
                     });
             } else if (op == "enable") {
                 events.enable({.conversation = id,
