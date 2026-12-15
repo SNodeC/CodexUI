@@ -148,95 +148,70 @@ ConnectionDialog::ConnectionDialog(nlohmann::json settings, QWidget *parent)
   loadTransport();
 }
 
+nlohmann::json ConnectionDialog::selectedEntry() const {
+  const int index = transport->currentIndex();
+  return index < 0 ? nlohmann::json::object() : settings.at("available").at(static_cast<std::size_t>(index));
+}
+
 nlohmann::json ConnectionDialog::selection() const {
-  const QString key = transport->currentData().toString();
-  const nlohmann::json available =
-      settings.value("available", nlohmann::json::array());
-  std::string kind;
-  for (const auto &entry : available) {
-    if (text(stringValue(entry, "key")) == key) {
-      kind = stringValue(entry, "kind");
-      break;
+    const auto selected = selectedEntry();
+    const std::string kind = stringValue(selected, "kind");
+    nlohmann::json result{{"transport", stringValue(selected, "key")}};
+    if (kind == "unix") {
+        result["path"] = address->text().trimmed().toStdString();
+    } else if (kind == "rfcomm") {
+        result["address"] = address->text().trimmed().toStdString();
+        result["channel"] = port->value();
+    } else if (kind == "network" || kind == "websocket") {
+        result["host"] = address->text().trimmed().toStdString();
+        result["port"] = port->value();
+        if (kind == "websocket") {
+            result["webSocketPath"] = webSocketPath->text().trimmed().toStdString();
+        }
     }
-  }
-  nlohmann::json result{{"transport", key.toStdString()}};
-  if (kind == "unix") {
-    result["path"] = address->text().trimmed().toStdString();
-  } else if (kind == "rfcomm") {
-    result["address"] = address->text().trimmed().toStdString();
-    result["channel"] = port->value();
-  } else {
-    result["host"] = address->text().trimmed().toStdString();
-    result["port"] = port->value();
-    if (kind == "websocket")
-      result["webSocketPath"] = webSocketPath->text().trimmed().toStdString();
-  }
-  return result;
+    return result;
 }
 
 void ConnectionDialog::loadTransport() {
-  const QString key = transport->currentData().toString();
-  const nlohmann::json available =
-      settings.value("available", nlohmann::json::array());
-  nlohmann::json selected = nlohmann::json::object();
-  for (const auto &entry : available) {
-    if (text(stringValue(entry, "key")) == key) {
-      selected = entry;
-      break;
-    }
-  }
-  const std::string kind = stringValue(selected, "kind");
-  const bool network = kind == "network" || kind == "websocket";
-  const bool bluetooth = kind == "rfcomm";
-  browse->setVisible(kind == "unix");
-  addressLabel->setText(kind == "unix" ? QStringLiteral("Socket path")
-                        : bluetooth    ? QStringLiteral("Bluetooth address")
-                                       : QStringLiteral("Host"));
-  address->setText(text(kind == "unix" ? stringValue(selected, "path")
-                        : bluetooth    ? stringValue(selected, "address")
-                                       : stringValue(selected, "host")));
-  portLabel->setText(bluetooth ? QStringLiteral("Channel")
-                               : QStringLiteral("Port"));
-  port->setRange(bluetooth ? 1 : 1, bluetooth ? 30 : 65535);
-  port->setValue(selected.value(bluetooth ? "channel" : "port", 1));
-  port->setVisible(network || bluetooth);
-  portLabel->setVisible(network || bluetooth);
-  const bool webSocket = kind == "websocket";
-  webSocketPath->setText(text(stringValue(selected, "webSocketPath")));
-  webSocketPath->setVisible(webSocket);
-  webSocketPathLabel->setVisible(webSocket);
-  tlsNotice->setVisible(selected.value("tls", false));
-  errorLabel->hide();
+    const auto selected = selectedEntry();
+    const std::string kind = stringValue(selected, "kind");
+    addressLabel->setVisible(kind != "stdio");
+    address->parentWidget()->setVisible(kind != "stdio");
+    const bool network = kind == "network" || kind == "websocket";
+    const bool bluetooth = kind == "rfcomm";
+    browse->setVisible(kind == "unix");
+    addressLabel->setText(kind == "unix" ? QStringLiteral("Socket path")
+                          : bluetooth    ? QStringLiteral("Bluetooth address")
+                                         : QStringLiteral("Host"));
+    address->setText(text(kind == "unix" ? stringValue(selected, "path")
+                          : bluetooth    ? stringValue(selected, "address")
+                                         : stringValue(selected, "host")));
+    portLabel->setText(bluetooth ? QStringLiteral("Channel") : QStringLiteral("Port"));
+    port->setRange(bluetooth ? 1 : 1, bluetooth ? 30 : 65535);
+    port->setValue(selected.value(bluetooth ? "channel" : "port", 1));
+    port->setVisible(network || bluetooth);
+    portLabel->setVisible(network || bluetooth);
+    const bool webSocket = kind == "websocket";
+    webSocketPath->setText(text(stringValue(selected, "webSocketPath")));
+    webSocketPath->setVisible(webSocket);
+    webSocketPathLabel->setVisible(webSocket);
+    tlsNotice->setVisible(selected.value("tls", false));
+    errorLabel->hide();
 }
 
 void ConnectionDialog::acceptSelection() {
-  const nlohmann::json selected = selection();
-  const std::string kind = [&] {
-    const nlohmann::json available =
-        settings.value("available", nlohmann::json::array());
-    for (const auto &entry : available) {
-      if (stringValue(entry, "key") == stringValue(selected, "transport"))
-        return stringValue(entry, "kind");
+    const nlohmann::json selected = selection();
+    const std::string kind = stringValue(selectedEntry(), "kind");
+    const auto field = kind == "unix" ? "path" : kind == "rfcomm" ? "address" : "host";
+    if (kind != "stdio" && stringValue(selected, field).empty()) {
+        errorLabel->setText(QStringLiteral("Enter a connection endpoint."));
+        errorLabel->show();
+    } else if (kind == "websocket" && !stringValue(selected, "webSocketPath").starts_with('/')) {
+        errorLabel->setText(QStringLiteral("The WebSocket path must start with '/'."));
+        errorLabel->show();
+    } else {
+        accept();
     }
-    return std::string{};
-  }();
-  const QString endpoint =
-      text(stringValue(selected, kind == "unix"     ? "path"
-                                 : kind == "rfcomm" ? "address"
-                                                    : "host"));
-  if (endpoint.trimmed().isEmpty()) {
-    errorLabel->setText(QStringLiteral("Enter a connection endpoint."));
-    errorLabel->show();
-    return;
-  }
-  if (kind == "websocket" &&
-      !text(stringValue(selected, "webSocketPath")).startsWith('/')) {
-    errorLabel->setText(
-        QStringLiteral("The WebSocket path must start with '/'."));
-    errorLabel->show();
-    return;
-  }
-  accept();
 }
 
 } // namespace codexui::codex

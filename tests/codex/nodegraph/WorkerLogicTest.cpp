@@ -683,7 +683,7 @@ void graphNotificationSaturationCoalesces() {
         Value::Object{{"sequence", Value(static_cast<std::int64_t>(attempt))}},
         {}};
     const ChannelSendStatus status =
-        channels.sendProtocolDiagnostic(diagnostic);
+        channels.sendEvent(diagnostic);
     if (status == ChannelSendStatus::QueueFull) {
       reachedLimit = true;
       break;
@@ -780,7 +780,7 @@ void authoritativeUiStateSurvivesQueueSaturation() {
   while (true) {
     ProtocolDiagnostic filler{Value::Object{{"subject", Value("filler")}},
                               {}};
-    if (channels.sendProtocolDiagnostic(filler) ==
+    if (channels.sendEvent(filler) ==
         ChannelSendStatus::QueueFull)
       break;
   }
@@ -843,10 +843,7 @@ void reverseInteractionResolutionUpdatesTheGraph() {
                            {{"threadId", Value("thread-1")}}});
   require(takeGraphChanged(channels).has_value(),
           "second reverse interaction creation wakes Qt");
-  require(second.primary &&
-              logic.failInteractionResponse(second.primary,
-                                            "transport rejected response") ==
-                  ChannelSendStatus::Accepted,
+  require(second.primary && logic.recordInteractionResponse(second.primary, "transport rejected response") == ChannelSendStatus::Accepted,
           "rejected response failure is recorded");
   require(takeGraphChanged(channels).has_value(),
           "rejected response failure wakes Qt");
@@ -877,9 +874,7 @@ void reverseInteractionResolutionUpdatesTheGraph() {
                     {"question",
                      Value(Value::Object{
                          {"answers", Value(Value::Array{Value("yes")})}})}})}};
-  require(logic.failInteractionResponse(
-              failed, "controller changed before delivery", authoredResponse) ==
-              ChannelSendStatus::Accepted,
+  require(logic.recordInteractionResponse(failed, "controller changed before delivery", authoredResponse) == ChannelSendStatus::Accepted,
           "an authored reverse response can be retained after rejection");
   static_cast<void>(takeGraphChanged(channels));
   read = graph.tryRead();
@@ -903,9 +898,7 @@ void reverseInteractionResolutionUpdatesTheGraph() {
           "manual retry without automatic resend or losing thread attention");
   read.reset();
 
-  require(logic.failInteractionResponse(
-              failed, "controller changed before delivery", authoredResponse) ==
-              ChannelSendStatus::Accepted,
+  require(logic.recordInteractionResponse(failed, "controller changed before delivery", authoredResponse) == ChannelSendStatus::Accepted,
           "an identical failed retry is acknowledged authoritatively");
   require(takeGraphChanged(channels).has_value(),
           "an identical failed retry publishes its acknowledgement");
@@ -936,9 +929,7 @@ void reverseInteractionResolutionUpdatesTheGraph() {
           "wire-id reuse creates a distinct exact interaction");
   read.reset();
 
-  require(logic.failInteractionResponse(failed, "stale response",
-                                        authoredResponse) ==
-              ChannelSendStatus::Accepted,
+  require(logic.recordInteractionResponse(failed, "stale response", authoredResponse) == ChannelSendStatus::Accepted,
           "stale exact response rejection is safely ignored");
   require(takeWorkerMessages(channels).empty(),
           "stale rejection publishes no graph or UI traffic");

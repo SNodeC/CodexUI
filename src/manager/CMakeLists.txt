@@ -28,7 +28,13 @@ add_library(
     DeletionPlan.h
 )
 qt_add_resources(
-    codexmanager-core deletion PREFIX "/manager" FILES DeleteProfileData.py
+    codexmanager-core
+    deletion
+    PREFIX
+    "/manager"
+    FILES
+    DeleteProfileData.py
+    DeploymentDefaults.json
 )
 
 target_compile_features(codexmanager-core PUBLIC cxx_std_20)
@@ -36,7 +42,7 @@ target_include_directories(codexmanager-core PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(
     codexmanager-core
     PUBLIC Qt6::Network codexui-ui-style
-    PRIVATE codexui-build-options
+    PRIVATE snodec::utils codexui-build-options
 )
 
 add_library(
@@ -60,7 +66,6 @@ set_property(
     PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/web/src/colors.css"
 )
 file(READ "${PROJECT_SOURCE_DIR}/web/src/colors.css" manager_colors)
-file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 configure_file(
     WebColors.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/WebColors.h" @ONLY
 )
@@ -102,6 +107,10 @@ endif()
 install(FILES ${PROJECT_SOURCE_DIR}/resources/icons/codex-manager.svg
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/apps
 )
-install(FILES ${PROJECT_SOURCE_DIR}/resources/applications/codex-manager.desktop
+configure_file(
+    "${PROJECT_SOURCE_DIR}/resources/applications/codex-manager.desktop.in"
+    codex-manager.desktop @ONLY
+)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/codex-manager.desktop"
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/applications
 )

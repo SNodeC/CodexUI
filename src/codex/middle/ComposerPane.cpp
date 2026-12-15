@@ -8,7 +8,6 @@
 #include "codex/ui/ExpandingPromptEditor.h"
 #include "codex/ui/UiStyle.h"
 
-#include <QCryptographicHash>
 #include <QDir>
 #include <QEvent>
 #include <QFileInfo>
@@ -543,9 +542,7 @@ QString ComposerPane::draftSettingsKey(std::string_view identity) const {
     const auto& server = turnSettingsPolicy_.context().serverIdentity;
     QString key;
     if (!server.empty() && !identity.empty() && !identity.starts_with("creation:")) {
-        key = QStringLiteral("composerDrafts/") +
-              QString::fromLatin1(QCryptographicHash::hash(QByteArray::fromStdString(server), QCryptographicHash::Sha256).toHex()) + '/' +
-              QString::fromLatin1(QUrl::toPercentEncoding(text(identity)));
+        key = QStringLiteral("composerDrafts/") + text(server) + '/' + QString::fromLatin1(QUrl::toPercentEncoding(text(identity)));
     }
     return key;
 }

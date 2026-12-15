@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <nlohmann/json_fwd.hpp>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -23,6 +24,7 @@
 
 class QSocketNotifier;
 class QTimer;
+class QIODevice;
 class QObject;
 
 namespace codexui::codex {
@@ -48,13 +50,14 @@ public:
 
   void start(bool connectBridge = true);
   void wait();
-  void shutdown();
+  int shutdown();
 
   using FilesystemCompletion = std::function<void(nlohmann::json, std::string)>;
   using Filesystem = std::function<void(QObject*, std::string, nlohmann::json, FilesystemCompletion)>;
   [[nodiscard]] Filesystem filesystemAccess();
 
   void setRuntimeStoppedHandler(RuntimeStoppedHandler handler);
+  void manage(QIODevice* socket);
   void setGraphChangedHandler(GraphChangedHandler handler);
   void setProtocolDiagnosticHandler(ProtocolDiagnosticHandler handler);
 
@@ -80,6 +83,10 @@ private:
   friend class FrontendSessionTestPeer;
 
   bool deliverFilesystem();
+  QIODevice* manager = nullptr;
+  std::string managerState;
+  void reportReadiness();
+  void sendManagerLine(const std::string& line);
   void drainWorkerMessages();
   [[nodiscard]] bool graphDeliveryQuiescent() const noexcept;
   void scheduleWorkerMessageDrain();
@@ -105,7 +112,7 @@ private:
       pendingNodeAcknowledgementKinds;
   std::size_t retirementScanOffset = 0;
   std::uint64_t retirementScanOrderGeneration = 0;
-  std::atomic_bool workerFinished{false};
+  std::atomic<std::optional<int>> workerResult{std::nullopt};
   bool started = false;
   bool stopping = false;
   bool runtimeStopReported = false;

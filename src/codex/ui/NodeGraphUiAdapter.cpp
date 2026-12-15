@@ -13,6 +13,7 @@
 #include "codex/nodegraph/Value.h"
 #include "codex/nodegraph/WorkerLogic.h"
 
+#include <QCryptographicHash>
 #include <QLocale>
 #include <algorithm>
 #include <array>
@@ -135,6 +136,31 @@ namespace codexui::codex::ui {
 
         UiStatus uiStatus(nodegraph::NodeStatusView status) {
             return statusFromNode(status.semantic, status.unknownText);
+        }
+
+        std::string serverIdentity(const nodegraph::NodeState& connection) {
+            const auto* settings = valueMember(connection, "settings");
+            const auto* fields = settings ? settings->asObject() : nullptr;
+            const auto* available = fields ? valueMember(*fields, "available") : nullptr;
+            std::string identity;
+            if (const auto* choices = available ? available->asArray() : nullptr) {
+                const auto selected = exactStringFromValue(valueMember(*fields, "selected"));
+                const auto choice = std::ranges::find_if(*choices, [&](const auto& entry) {
+                    const auto* object = entry.asObject();
+                    return object && !selected.empty() && exactStringFromValue(valueMember(*object, "key")) == selected;
+                });
+                if (choice != choices->end()) {
+                    nlohmann::json destination{{"key", selected}};
+                    for (const auto* name : {"host", "port", "sni", "webSocketPath", "path", "address", "channel", "identity"}) {
+                        if (const auto* value = valueMember(*choice->asObject(), name)) {
+                            destination[name] = jsonFromValue(*value);
+                        }
+                    }
+                    const auto bytes = QByteArray::fromStdString(destination.dump());
+                    identity = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().toStdString();
+                }
+            }
+            return identity;
         }
 
         constexpr std::array<std::string_view, 6> TokenFields{
@@ -964,6 +990,13 @@ namespace codexui::codex::ui {
             return object ? scalarTextFromValue(valueMember(*object, "threadId")) : std::string{};
         }
 
+        PendingRequestAvailability requestAvailability(const nodegraph::NodeState& state, bool canControl) {
+            return boolFromValue(valueMember(state, "recoveryOnly")) ? PendingRequestAvailability::RecoveryOnly
+                   : interactionSubmitted(state)                     ? PendingRequestAvailability::Submitting
+                   : canControl                                      ? PendingRequestAvailability::Actionable
+                                                                     : PendingRequestAvailability::Unavailable;
+        }
+
         PendingRequestDescriptor
         projectPendingRequest(nodegraph::NodeGraph::ReadAccess& read, const nodegraph::NodeRef& interaction, bool canControl) {
             const auto state = read.state(interaction);
@@ -999,10 +1032,7 @@ namespace codexui::codex::ui {
                     request.retainedSubmission = std::move(submission);
             }
 
-            const bool recoveryOnly = boolFromValue(valueMember(*state, "recoveryOnly"));
-            request.availability = recoveryOnly ? PendingRequestAvailability::RecoveryOnly
-                                   : canControl ? PendingRequestAvailability::Actionable
-                                                : PendingRequestAvailability::Unavailable;
+            request.availability = requestAvailability(*state, canControl);
             return request;
         }
 
@@ -1072,10 +1102,7 @@ namespace codexui::codex::ui {
             const nodegraph::Value* retained = valueMember(state, "retainedResponsePayload");
             const auto* object = retained ? retained->asObject() : nullptr;
             const bool hasRetained = object && !scalarTextFromValue(valueMember(*object, "choice")).empty();
-            const PendingRequestAvailability availability = boolFromValue(valueMember(state, "recoveryOnly"))
-                                                                ? PendingRequestAvailability::RecoveryOnly
-                                                            : canControl ? PendingRequestAvailability::Actionable
-                                                                         : PendingRequestAvailability::Unavailable;
+            const auto availability = requestAvailability(state, canControl);
             return PendingRequestPolicy::attentionRank(
                 availability, hasRetained, requestTargetsThread(read, interaction, state, selectedThreadId));
         }
@@ -1319,6 +1346,8 @@ namespace codexui::codex::ui {
             };
             ThreadListRow row;
             row.id = thread->id().canonical;
+            row.hasServerId =
+                !row.id.empty() && !boolFromValue(valueMember(*state, "local")) && !boolFromValue(valueMember(*state, "recoveryOnly"));
             row.presentationKey = threadRowPresentationKey(thread, *state);
             row.target = thread;
             row.timing = protocolTimes(state->fields, "Thread");
@@ -1639,6 +1668,7 @@ namespace codexui::codex::ui {
             if (state) {
                 const std::string provider = scalarTextFromValue(valueMember(*state, "providerState"));
                 const bool connected = state->status == nodegraph::NodeStatus::Connected;
+                result.serverIdentity = serverIdentity(*state);
                 result.providerReady = connected && provider == "ready";
                 result.canControl = result.providerReady && scalarTextFromValue(valueMember(*state, "role")) == "controller";
             }
@@ -1728,11 +1758,6 @@ namespace codexui::codex::ui {
             const auto sections = catalogState("threadSection/list", nlohmann::json::object());
             result.groupingAvailable = projects && sections && !boolFromValue(valueMember(*projects, "unsupported")) &&
                                        !boolFromValue(valueMember(*sections, "unsupported"));
-            if (connection) {
-                const auto state = read->state(connection);
-                if (const auto* settings = valueMember(*state, "settings"))
-                    result.serverIdentity = jsonFromValue(*settings).dump();
-            }
             const auto groups = [&](nodegraph::NodeKind kind, std::vector<ThreadGroup>& destination) {
                 for (const auto& node : read->orderedNodes(kind)) {
                     const auto state = read->state(node);
@@ -2097,9 +2122,7 @@ namespace codexui::codex::ui {
             const auto state = read->state(connection);
             result.providerAuthorityRevision =
                 nodegraph::unsignedIntegerFromValue(valueMember(*state, "providerAuthorityRevision")).value_or(0);
-            if (const auto* settings = valueMember(*state, "settings")) {
-                result.serverIdentity = jsonFromValue(*settings).dump();
-            }
+            result.serverIdentity = serverIdentity(*state);
         }
         if (!thread) {
             const auto configuration = read->find({nodegraph::NodeKind::Configuration, "config/read:workspace"});

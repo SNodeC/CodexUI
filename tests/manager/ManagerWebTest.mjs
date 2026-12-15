@@ -165,19 +165,53 @@ try {
         await page.fill('[name="Identity.name"]', 'Browser-created profile');
         const description = 'First paragraph\n\nSecond paragraph';
         await page.fill('textarea[name="Identity.description"]', description);
-        await page.fill('[name="Identity.codexHome"]', join(root, 'home-one'));
-        await page.fill('[name="Identity.probeExecutable"]', join(root, 'probe'));
+        await page.fill('[name="Provider.codex-home"]', join(root, 'home-one'));
+        await page.fill('[name="Readiness client.command"]', join(root, 'not-installed'));
+        const bad = await operation('new');
+        bad.configuration.deployment.controller.command = join(root, 'not-installed');
+        const refused = await http("api/save", "save", bad);
+        assert.equal(refused.status, 409, "an unavailable listening client prevents persistence");
+        await page.click('#check-tools');
+        await until(() => page.evaluate(`!document.querySelector('#check-tools').disabled`));
+        assert.deepEqual(await page.evaluate(`Array.from(document.querySelector('[name="Native connection.transport"]').options)
+            .filter(option => !option.disabled).map(option => option.value)`), ["stdio"]);
+        await page.fill('[name="Readiness client.command"]', join(root, 'probe'));
+        await page.evaluate(`globalThis.fetch = async (...args) => {
+            if (args[0] === 'api/discover') {
+                await new Promise(resolve => { globalThis.finishDiscovery = resolve; });
+            }
+            return inventoryOriginalFetch(...args);
+        }`);
+        await page.click('#check-tools');
+        await until(() => page.evaluate('typeof finishDiscovery === "function"'));
+        await page.evaluate(`document.getElementsByName('Identity.name')[0].select()`);
+        await page.send('Input.insertText', {text: 'Writing during discovery α'});
+        assert.equal(await page.evaluate('document.activeElement.name'), 'Identity.name');
+        assert.equal(await page.evaluate('document.activeElement.value'), 'Writing during discovery α');
+        await page.evaluate('finishDiscovery(); globalThis.fetch = inventoryOriginalFetch');
+        await until(() => page.evaluate(`!document.querySelector('#check-tools').disabled`));
+        assert.equal(await page.evaluate('document.activeElement.name'), 'Identity.name');
+        assert.equal(await page.evaluate('document.activeElement.value'), 'Writing during discovery α');
+        await page.fill('[name="Identity.name"]', 'Browser-created profile');
+        await until(() => page.evaluate(`!document.querySelector('[name="Native connection.transport"] option[value="unix"]').disabled`));
         await page.click('#profile-form button[type=submit]');
         await until(() => page.evaluate(`!document.querySelector('#editor').open && document.querySelector('.card h2')?.textContent === 'Browser-created profile'`));
         let state = await snapshot();
         assert.equal(state.profiles.length, 1);
+        assert.match(await page.evaluate("document.querySelector('#summary').textContent"), /^1 profile ·/u);
         assert.equal(state.profiles[0].description, description);
         const id = state.profiles[0].id;
         await page.click('.card .footer button:last-child');
         await until(() => page.evaluate(`document.querySelector('#details').open && document.querySelector('#detail-name').textContent === 'Browser-created profile'`));
+        await page.send('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: root});
+        await page.evaluate(`[...document.querySelectorAll('#actions button')].find((item) => item.textContent === 'Export').click()`);
+        const exported = join(root, 'profile.json');
+        await until(async () => readFile(exported, 'utf8').catch(() => false), 'Profile export');
+        const saved = JSON.parse(await readFile(join(root, 'profiles.json'), 'utf8'));
+        assert.deepEqual(JSON.parse(await readFile(exported, 'utf8')), saved);
         let config = (await snapshot(id)).detail.configuration;
-        config.browser.transport = 'websocket-ipv4';
-        config.browser.port = await availablePort();
+        assert.equal(saved.version, 2);
+        config.browser = {transport: 'ws', security: 'legacy', family: 'ipv4', host: '127.0.0.1', port: await availablePort(), endpoint: '/selected-profile'};
         config.name = 'Updated from another client';
         landing = createHttpServer(async (req, res) => {
             if (wuiAssets) {
@@ -192,7 +226,6 @@ try {
             upgradedPath = request.url;
             socket.end('HTTP/1.1 503 Fixture endpoint\r\nConnection: close\r\n\r\n');
         });
-        config.frontend.webSocketPath = config.browser.webSocketPath = '/selected-profile';
         landing.listen(config.browser.port, '127.0.0.1');
         await once(landing, 'listening');
         await until(async () => !(await snapshot()).profiles[0].busy);
@@ -245,6 +278,67 @@ try {
         await page.click('#delete-form button[type=submit]');
         await until(async () => (await snapshot()).profiles.length === 0);
         await assert.rejects(readFile(join(root, 'home-one', '.codexmanager-owner')));
+        await until(() => page.evaluate(`!document.querySelector('.card') && !document.querySelector('dialog[open]') && !document.querySelector('#import').disabled`), 'Browser finished deletion');
+        const emptyMessage = await page.evaluate(`document.querySelector('#error').textContent`);
+        const {root: dom} = await page.send('DOM.getDocument');
+        const input = await page.send('DOM.querySelector', {nodeId: dom.nodeId, selector: '#import-file'});
+        await page.send('DOM.setFileInputFiles', {nodeId: input.nodeId, files: [exported]});
+        await until(async () => {
+            const result = await page.evaluate(`({name: document.querySelector('.card h2')?.textContent, error: document.querySelector('#error').textContent})`);
+            assert.ok(!result.error || result.error === emptyMessage, result.error);
+            return result.name === saved.profiles[0].name && !result.error;
+        }, 'Browser displayed imported profile');
+        assert.equal((await snapshot()).profiles.length, 1);
+        assert.deepEqual((await snapshot(id)).detail.configuration, saved.profiles[0]);
+        await page.click('#new');
+        await until(() => page.evaluate(`document.querySelector('#editor').open`));
+        await page.fill('[name="Identity.name"]', 'Private window');
+        const select = (name, value) => page.evaluate(`(() => {
+            const field = document.getElementsByName(${JSON.stringify(name)})[0];
+            field.value = ${JSON.stringify(value)};
+            field.dispatchEvent(new Event('change'));
+        })()`);
+        await page.fill('[name="Readiness client.command"]', join(root, 'not-installed'));
+        assert.equal(await page.evaluate(`document.getElementsByName('Native connection.transport')[0].disabled`), true);
+        await page.click('#check-tools');
+        await until(() => page.evaluate(`!document.getElementsByName('Native connection.transport')[0].disabled`));
+        await select('Native connection.transport', 'stdio');
+        assert.equal(await page.evaluate('document.activeElement.id'), 'check-tools', 'focus advances to the required check');
+        assert.equal(await page.evaluate(`document.getElementsByName('Native connection.transport')[0].disabled`), true,
+            'removing a custom readiness executable retires its discovery result');
+        await page.click('#check-tools');
+        await until(() => page.evaluate(`!document.getElementsByName('Provider.transport')[0].disabled`));
+        for (const width of [390, 1280]) {
+            for (const deviceScaleFactor of [1, 1.25, 1.5, 2]) {
+                await page.send('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor, mobile: false});
+                await page.evaluate(`document.getElementsByName('Native connection.transport')[0].scrollIntoView({block:'center'})`);
+                assert.ok(await page.evaluate('document.querySelector("#editor").scrollWidth <= document.querySelector("#editor").clientWidth'),
+                    `Editor overflows at ${width} × ${deviceScaleFactor}`);
+                const image = await page.send('Page.captureScreenshot');
+                await writeFile(join(screenshots, `editor-${width}-${deviceScaleFactor}.png`), Buffer.from(image.data, 'base64'));
+            }
+        }
+        assert.equal(await page.evaluate(`document.getElementsByName('Bridge.ownership').length +
+            document.getElementsByName('Readiness client.command').length +
+            document.getElementsByName('Additional browser listener.transport').length`), 0);
+        await select('Provider.transport', 'websocket-ipv6');
+        await select('App-server.ownership', '2');
+        await page.click('#profile-form button[type=submit]');
+        await until(async () => (await snapshot()).profiles.length === 2, 'Private deployment saved');
+        const second = (await snapshot()).profiles.find((item) => item.name === 'Private window');
+        assert.equal(second.browserUrl, '');
+        const detail = (await snapshot(second.id)).detail;
+        const deployment = detail.configuration.deployment;
+        assert.deepEqual(deployment.bridge, {transport: 'stdio', command:'codex-bridge', config:'/dev/null'});
+        assert.equal(deployment.controller, undefined);
+        assert.equal(detail.configuration.bridge, undefined);
+        assert.equal(detail.configuration.appServer.ownership, 2);
+        assert.equal(deployment['app-server'].host, '::1');
+        assert.equal(deployment['app-server'].security, 'legacy');
+        assert.equal(deployment['app-server'].family, 'ipv6');
+        assert.equal(deployment['app-server'].port, 4500);
+        assert.ok(detail.instructions.includes('codex-ui-stdio') && detail.instructions.includes('codex-bridge-stdio'));
+        assert.ok(!detail.instructions.includes('codex-bridge-client'));
         socket.close();
     });
     await test('TLS listener uses the same authenticated manager API', async () => {

@@ -29,20 +29,8 @@
 
 namespace codexui::manager {
     namespace {
-        QJsonObject hostJson(const Host& host) {
-            QJsonObject env;
-            for (auto it = host.environment.cbegin(); it != host.environment.cend(); ++it) {
-                env.insert(it.key(), it.value());
-            }
-            return {{"ownership", int(host.ownership)},
-                    {"sshTarget", host.sshTarget},
-                    {"identityFile", host.identityFile},
-                    {"workingDirectory", host.workingDirectory},
-                    {"environment", env}};
-        }
         Host readHost(const QJsonObject& json) {
-            Host host;
-            host.ownership = Ownership(json.value("ownership").toInt());
+            Host host{Ownership(json.value("ownership").toInt(-1)), {}, {}, {}, {}};
             host.sshTarget = json.value("sshTarget").toString();
             host.identityFile = json.value("identityFile").toString();
             host.workingDirectory = json.value("workingDirectory").toString();
@@ -53,32 +41,63 @@ namespace codexui::manager {
             return host;
         }
         QJsonObject endpointJson(const Endpoint& e) {
-            return {{"transport", e.transport},
-                    {"host", e.host},
-                    {"bindHost", e.bindHost},
-                    {"port", e.port},
-                    {"socketPath", e.socketPath},
-                    {"webSocketPath", e.webSocketPath},
+            QJsonObject o{{"transport", e.transport}};
+            if (!e.family.isEmpty()) {
+                o.insert("family", e.family);
+                o.insert("port", e.port);
+            }
+            if (!e.security.isEmpty()) {
+                o.insert("security", e.security);
+                o.insert("host", e.host);
+            }
+            if (e.transport == "unix") {
+                o.insert("path", e.socketPath);
+            } else if (e.transport == "rfcomm") {
+                o.insert("channel", e.channel);
+            } else if (e.transport == "ws" && !e.webSocketPath.isEmpty()) {
+                o.insert("endpoint", e.webSocketPath);
+            }
+            return o;
+        }
+        Endpoint readEndpoint(const QJsonObject& j, bool provider, const QJsonObject& options) {
+            const auto& d = deploymentDefaults();
+            Endpoint e;
+            e.transport = j.value("transport").toString(d.value(provider ? "providerTransport" : "bridgeTransport").toString());
+            const bool ip = e.transport == "tcp" || e.transport == "ws";
+            if (ip) {
+                e.family = j.value("family").toString(d.value("family").toString());
+            }
+            if (ip || e.transport == "rfcomm") {
+                e.security = j.value("security").toString(d.value("security").toString());
+            }
+            const auto mode = transportChoices(provider).value(e.instance()).toObject();
+            e.host = j.value("host").toString(mode.value("host").toString());
+            e.port = j.value("port").toInt(mode.value("port").toInt());
+            e.channel = j.value("channel").toInt();
+            e.socketPath = j.value("path").toString();
+            e.webSocketPath = j.value("endpoint").toString(mode.value("endpoint").toString());
+            e.bindHost = options.value("bindHost").toString();
+            e.certificate = options.value("certificate").toString();
+            e.privateKey = options.value("privateKey").toString();
+            e.caCertificate = options.value("caCertificate").toString();
+            e.serverName = options.value("serverName").toString();
+            const auto resolved = endpointJson(e);
+            for (auto it = j.begin(); it != j.end(); ++it) {
+                if (!mode.contains(it.key()) || resolved.value(it.key()) != it.value()) {
+                    e.transport.clear();
+                }
+            }
+            return e;
+        }
+        QJsonObject listenerOptions(const Endpoint& e) {
+            return {{"bindHost", e.bindHost},
                     {"certificate", e.certificate},
                     {"privateKey", e.privateKey},
                     {"caCertificate", e.caCertificate},
-                    {"serverName", e.serverName},
-                    {"channel", e.channel}};
+                    {"serverName", e.serverName}};
         }
-        Endpoint readEndpoint(const QJsonObject& j) {
-            Endpoint e;
-            e.transport = j.value("transport").toString("unix");
-            e.host = j.value("host").toString("127.0.0.1");
-            e.bindHost = j.value("bindHost").toString("127.0.0.1");
-            e.port = j.value("port").toInt(4500);
-            e.socketPath = j.value("socketPath").toString();
-            e.webSocketPath = j.value("webSocketPath").toString("/codex");
-            e.certificate = j.value("certificate").toString();
-            e.privateKey = j.value("privateKey").toString();
-            e.caCertificate = j.value("caCertificate").toString();
-            e.serverName = j.value("serverName").toString();
-            e.channel = j.value("channel").toInt(1);
-            return e;
+        bool validProfile(const Profile& profile, const QVector<Profile>& others) {
+            return std::ranges::find(others, profile.id, &Profile::id) == others.end() && profile.errors(others).isEmpty();
         }
         QString effectivePath(const Host& host, const QString& path) {
             QString result = QDir::cleanPath(path);
@@ -100,13 +119,14 @@ namespace codexui::manager {
                     result = x.transport == y.transport && effectivePath(a, x.socketPath) == effectivePath(b, y.socketPath);
                 } else if (x.transport.startsWith("rfcomm") || y.transport.startsWith("rfcomm")) {
                     result = x.transport.startsWith("rfcomm") && y.transport.startsWith("rfcomm") && x.channel == y.channel &&
-                             (x.bindHost == y.bindHost || x.bindHost == "00:00:00:00:00:00" || y.bindHost == "00:00:00:00:00:00");
+                             (x.bindAddress() == y.bindAddress() || x.bindAddress() == "00:00:00:00:00:00" ||
+                              y.bindAddress() == "00:00:00:00:00:00");
                 } else if (x.port == y.port) {
-                    const QHostAddress left(x.bindHost), right(y.bindHost);
-                    const bool sameFamily = x.transport.contains("ipv6") == y.transport.contains("ipv6");
+                    const QHostAddress left(x.bindAddress()), right(y.bindAddress());
+                    const bool sameFamily = x.family == y.family;
                     const bool wildcard = left == QHostAddress::AnyIPv4 || left == QHostAddress::AnyIPv6 ||
                                           right == QHostAddress::AnyIPv4 || right == QHostAddress::AnyIPv6;
-                    result = (sameFamily && (wildcard || x.bindHost.compare(y.bindHost, Qt::CaseInsensitive) == 0 ||
+                    result = (sameFamily && (wildcard || x.bindAddress().compare(y.bindAddress(), Qt::CaseInsensitive) == 0 ||
                                              (!left.isNull() && left == right))) ||
                              (!sameFamily && (left == QHostAddress::AnyIPv6 || right == QHostAddress::AnyIPv6));
                 }
@@ -130,6 +150,17 @@ namespace codexui::manager {
         }
         return result;
     }
+    QJsonObject Host::toJson() const {
+        QJsonObject env;
+        for (auto it = environment.cbegin(); it != environment.cend(); ++it) {
+            env.insert(it.key(), it.value());
+        }
+        return {{"ownership", int(ownership)},
+                {"sshTarget", sshTarget},
+                {"identityFile", identityFile},
+                {"workingDirectory", workingDirectory},
+                {"environment", env}};
+    }
     QString Host::label() const {
         return sshTarget.isEmpty() ? QStringLiteral("This machine") : sshTarget;
     }
@@ -141,39 +172,71 @@ namespace codexui::manager {
         escaped.replace('\'', QStringLiteral("'\\''"));
         return '\'' + escaped + '\'';
     }
-    QStringList frontendTransports() {
-        return {"unix",
-                "ipv4",
-                "ipv6",
-                "tls-ipv4",
-                "tls-ipv6",
-                "websocket-ipv4",
-                "websocket-ipv6",
-                "wss-ipv4",
-                "wss-ipv6",
-                "rfcomm",
-                "rfcomm-tls"};
+    const QJsonObject& deploymentDefaults() {
+        static const auto defaults = [] {
+            QFile resource(":/manager/DeploymentDefaults.json");
+            if (!resource.open(QIODevice::ReadOnly)) {
+                qFatal("Missing embedded deployment defaults");
+            }
+            return QJsonDocument::fromJson(resource.readAll()).object();
+        }();
+        return defaults;
     }
-    QStringList providerTransports() {
-        return {"stdio", "unix", "websocket-ipv4", "websocket-ipv6"};
+    QString Endpoint::instance() const {
+        const bool tls = security == "tls";
+        QString name = transport;
+        if (transport == "tcp") {
+            name = tls ? "tls-" + family : family;
+        } else if (transport == "ws") {
+            name = (tls ? "wss-" : "websocket-") + family;
+        } else if (transport == "rfcomm" && tls) {
+            name += "-tls";
+        }
+        return name;
+    }
+    QJsonObject transportChoices(bool provider) {
+        QJsonObject choices;
+        const auto modes = deploymentDefaults().value(provider ? "app-server" : "bridge").toArray();
+        for (const auto& mode : modes) {
+            const auto o = mode.toObject();
+            Endpoint e;
+            e.transport = o.value("transport").toString();
+            e.family = o.value("family").toString();
+            e.security = o.value("security").toString();
+            choices.insert(e.instance(), o);
+        }
+        return choices;
+    }
+    void Endpoint::select(const QString& instance, bool provider) {
+        const auto o = transportChoices(provider).value(instance).toObject();
+        transport = o.value("transport").toString(instance == "disabled" ? "disabled" : "");
+        family = o.value("family").toString();
+        security = o.value("security").toString();
+        host = o.value("host").toString();
+        port = o.value("port").toInt();
+        webSocketPath = o.value("endpoint").toString();
+    }
+    QStringList frontendTransports() {
+        return transportChoices(false).keys();
     }
     QStringList browserTransports() {
-        return {"disabled", "websocket-ipv4", "websocket-ipv6", "wss-ipv4", "wss-ipv6"};
+        return QStringList{"disabled"} + frontendTransports().filter(QRegularExpression("^w(ss|ebsocket)-"));
     }
     QString transportLabel(const QString& t) {
-        static const QMap<QString, QString> labels{{"stdio", "Stdio · bridge-owned child"},
-                                                   {"unix", "Unix-domain socket"},
-                                                   {"ipv4", "IPv4 · legacy stream"},
-                                                   {"ipv6", "IPv6 · legacy stream"},
-                                                   {"tls-ipv4", "IPv4 · TLS stream"},
-                                                   {"tls-ipv6", "IPv6 · TLS stream"},
-                                                   {"websocket-ipv4", "IPv4 · WebSocket"},
-                                                   {"websocket-ipv6", "IPv6 · WebSocket"},
-                                                   {"wss-ipv4", "IPv4 · secure WebSocket"},
-                                                   {"wss-ipv6", "IPv6 · secure WebSocket"},
-                                                   {"rfcomm", "Bluetooth · RFCOMM"},
-                                                   {"rfcomm-tls", "Bluetooth · RFCOMM TLS"}};
-        return labels.value(t, t);
+        QString label = t;
+        if (t == "stdio") {
+            label = "Stdio · owned child";
+        } else if (t == "unix") {
+            label = "Unix-domain socket";
+        } else if (t != "disabled") {
+            const auto mode = transportChoices(false).value(t).toObject();
+            label = QStringList{mode.value("transport").toString().toUpper(),
+                                mode.value("family").toString(),
+                                mode.value("security").toString().toUpper()}
+                        .join(' ')
+                        .simplified();
+        }
+        return label;
     }
     QString accentColor(const QString& accent) {
         using namespace UiStyle;
@@ -186,18 +249,17 @@ namespace codexui::manager {
         return colors.value(accent, Palette::blue);
     }
     Profile Profile::create(QString name) {
-        Profile p;
+        auto p = fromJson(
+            {{"id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+             {"bridge", Host{}.toJson()},
+             {"deployment",
+              QJsonObject{{"bridge", QJsonObject{{"transport", "unix"}}}, {"app-server", QJsonObject{}}, {"controller", QJsonObject{}}}}});
         const QString siblingUi = QCoreApplication::applicationDirPath() + "/codex-ui";
         if (QFileInfo(siblingUi).isExecutable()) {
             p.uiExecutable = siblingUi;
         }
-        p.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         p.name = name.isEmpty() ? QStringLiteral("New profile") : std::move(name);
-        p.codexHome = QDir::homePath() + "/.codex-" + p.id.left(8);
         p.frontend.socketPath = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/codexmanager-" + p.id + ".sock";
-        p.provider.transport = "stdio";
-        p.provider.port = 4501;
-        p.provider.webSocketPath = "/";
         p.provider.socketPath = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/codexmanager-" + p.id + "-app.sock";
         return p;
     }
@@ -211,51 +273,87 @@ namespace codexui::manager {
         return "codexmanager-" + id + '-' + component + ".service";
     }
     QJsonObject Profile::toJson() const {
-        return {{"id", id},
-                {"name", name},
-                {"description", description},
-                {"accent", accent},
-                {"codexHome", codexHome},
-                {"uiExecutable", uiExecutable},
-                {"bridgeExecutable", bridgeExecutable},
-                {"appServerExecutable", appServerExecutable},
-                {"probeExecutable", probeExecutable},
-                {"bridge", hostJson(bridge)},
-                {"appServer", hostJson(appServer)},
-                {"frontend", endpointJson(frontend)},
-                {"provider", endpointJson(provider)},
-                {"browser", endpointJson(browser)},
-                {"browserAddress", browserAddress},
-                {"shareInstructions", shareInstructions}};
+        auto listener = endpointJson(frontend);
+        listener.insert("command", bridgeExecutable);
+        if (!bridgeConfig.isEmpty()) {
+            listener.insert("config", bridgeConfig);
+        }
+        auto server = endpointJson(provider);
+        server.insert("command", appServerExecutable);
+        server.insert("codex-home", codexHome);
+        QJsonObject deployment{{"bridge", listener}, {"app-server", server}};
+        QJsonObject profile{{"id", id},
+                            {"name", name},
+                            {"description", description},
+                            {"accent", accent},
+                            {"uiExecutable", uiExecutable},
+                            {"shareInstructions", shareInstructions},
+                            {"browserAddress", browserAddress}};
+        if (!privateBridge()) {
+            QJsonObject controller{{"command", probeExecutable}};
+            if (!probeConfig.isEmpty()) {
+                controller.insert("config", probeConfig);
+            }
+            deployment.insert("controller", controller);
+            profile.insert("bridge", bridge.toJson());
+            profile.insert("frontend", listenerOptions(frontend));
+            if (browser.transport != "disabled") {
+                profile.insert("browser", endpointJson(browser));
+                profile.insert("browserOptions", listenerOptions(browser));
+            }
+        }
+        if (provider.transport != "stdio") {
+            profile.insert("appServer", appServer.toJson());
+            profile.insert("provider", QJsonObject{{"bindHost", provider.bindHost}});
+        }
+        profile.insert("deployment", deployment);
+        return profile;
     }
     Profile Profile::fromJson(const QJsonObject& j) {
         Profile p;
+        const auto& defaults = deploymentDefaults();
+        const auto deployment = j.value("deployment").toObject();
+        auto listener = deployment.value("bridge").toObject();
+        auto server = deployment.value("app-server").toObject();
+        auto controller = deployment.value("controller").toObject();
+        const auto option = [](QJsonObject& object, const QString& name, const QString& fallback) {
+            return object.contains(name) ? object.take(name).toString() : fallback;
+        };
         p.id = j.value("id").toString();
         p.name = j.value("name").toString();
         p.description = j.value("description").toString();
         p.accent = j.value("accent").toString("blue");
-        p.codexHome = j.value("codexHome").toString();
         p.uiExecutable = j.value("uiExecutable").toString("codex-ui");
-        p.bridgeExecutable = j.value("bridgeExecutable").toString("codex-bridge");
-        p.appServerExecutable = j.value("appServerExecutable").toString("codex");
-        p.probeExecutable = j.value("probeExecutable").toString("codex-bridge-client");
-        p.bridge = readHost(j.value("bridge").toObject());
-        p.appServer = readHost(j.value("appServer").toObject());
-        p.frontend = readEndpoint(j.value("frontend").toObject());
-        p.provider = readEndpoint(j.value("provider").toObject());
+        p.bridgeExecutable = option(listener, "command", defaults.value("bridgeCommand").toString());
+        p.bridgeConfig = option(listener, "config", "/dev/null");
+        p.appServerExecutable = option(server, "command", defaults.value("appCommand").toString());
+        p.codexHome = option(server, "codex-home", QDir::homePath() + "/.codex-" + p.id.left(8));
+        p.probeExecutable = option(controller, "command", defaults.value("probeCommand").toString());
+        p.probeConfig = option(controller, "config", "/dev/null");
+        p.frontend = readEndpoint(listener, false, j.value("frontend").toObject());
+        p.provider = readEndpoint(server, true, j.value("provider").toObject());
+        p.bridge = p.privateBridge() ? Host{} : readHost(j.value("bridge").toObject());
+        p.appServer = p.provider.transport == "stdio" ? Host{} : readHost(j.value("appServer").toObject());
         if (j.contains("browser")) {
-            p.browser = readEndpoint(j.value("browser").toObject());
+            p.browser = readEndpoint(j.value("browser").toObject(), false, j.value("browserOptions").toObject());
         }
         p.browserAddress = j.value("browserAddress").toString();
         p.shareInstructions = j.value("shareInstructions").toBool();
+        if (!deployment.value("bridge").isObject() || !deployment.value("app-server").isObject() || !controller.isEmpty() ||
+            deployment.size() != (p.privateBridge() ? 2 : 3) || (!p.privateBridge() && !deployment.value("controller").isObject()) ||
+            (j.contains("browser") && p.browser.transport != "ws") || (j.contains("browserOptions") && !j.contains("browser")) ||
+            (p.privateBridge() && (j.contains("bridge") || j.contains("frontend"))) ||
+            (p.provider.transport == "stdio" && (j.contains("appServer") || j.contains("provider")))) {
+            p.frontend.transport.clear();
+        }
         return p;
     }
     QString Profile::browserUrl() const {
         const auto& endpoint = browser.transport == "disabled" ? frontend : browser;
         QString result;
-        if (endpoint.transport.startsWith("websocket") || endpoint.transport.startsWith("wss")) {
+        if (endpoint.transport == "ws") {
             QUrl url;
-            url.setScheme(endpoint.transport.startsWith("wss") ? "https" : "http");
+            url.setScheme(endpoint.security == "tls" ? "https" : "http");
             url.setHost(endpoint.host);
             url.setPort(endpoint.port);
             url.setPath("/");
@@ -281,12 +379,6 @@ namespace codexui::manager {
         }
         if (!QDir::isAbsolutePath(codexHome)) {
             errors << "CODEX_HOME must be an absolute path on the app-server host.";
-        }
-        if (!frontendTransports().contains(frontend.transport)) {
-            errors << "Unsupported frontend transport.";
-        }
-        if (!providerTransports().contains(provider.transport)) {
-            errors << "Unsupported app-server transport.";
         }
         for (const auto* host : {&bridge, &appServer}) {
             if (host == &bridge || provider.transport != "stdio") {
@@ -316,37 +408,50 @@ namespace codexui::manager {
                 }
             }
         }
+        if (privateBridge() && (bridge.ownership != Ownership::Local || !bridge.workingDirectory.isEmpty() ||
+                                !bridge.environment.isEmpty() || browser.transport != "disabled" || !browserAddress.isEmpty())) {
+            errors << "A stdio bridge runs with CodexUI and cannot have a separate host, environment or browser listener.";
+        }
         if (frontend.transport == "unix" && !bridge.sshTarget.isEmpty()) {
             errors << "CodexUI cannot access a remote Unix socket directly; select a network frontend or provide a local tunnel endpoint.";
         }
-        if (provider.transport.startsWith("websocket") && appServer.ownership == Ownership::Local) {
+        if (provider.transport == "ws" && appServer.ownership == Ownership::Local) {
             errors << "Network app-servers must be started externally or explicitly managed over SSH.";
         }
         if (provider.transport == "unix" && appServer.key() != bridge.key()) {
             errors << "Unix app-server and bridge must be on the same host.";
         }
-        if (provider.transport != "stdio" && listenersConflict(bridge, frontend, appServer, provider)) {
+        if (listenersConflict(bridge, frontend, appServer, provider)) {
             errors << "Bridge and app-server listeners must be distinct.";
         }
-        if (provider.transport.contains("websocket") && provider.webSocketPath != "/") {
-            errors << "The current app-server supports the WebSocket path / only.";
-        }
         for (const auto* e : {&frontend, &provider, &browser}) {
+            const auto mode = transportChoices(e == &provider).value(e->instance()).toObject();
+            if (!(e == &browser && e->transport == "disabled") &&
+                (mode.isEmpty() || mode.value("transport") != e->transport || mode.value("security").toString() != e->security ||
+                 mode.value("family").toString() != e->family)) {
+                errors << "Unsupported transport, family or security.";
+            }
             if (e->transport == "unix" && (!QDir::isAbsolutePath(e->socketPath) || e->socketPath.toUtf8().size() > 100)) {
                 errors << "Unix socket paths must be absolute and at most 100 bytes.";
             }
-            if (e->transport.contains("ipv") && (e->port < 1 || e->port > 65535 || e->host.isEmpty())) {
-                errors << "Network endpoints require a host and port from 1 to 65535.";
+            const auto limits = deploymentDefaults().value(e->transport == "rfcomm" ? "channel" : "port").toObject();
+            const auto number = e->transport == "rfcomm" ? e->channel : e->port;
+            if (mode.contains("host") &&
+                (e->host.trimmed().isEmpty() || number < limits.value("minimum").toInt() || number > limits.value("maximum").toInt())) {
+                errors << "Specify the host and a valid port or RFCOMM channel.";
             }
-            if (e->webSocketPath.isEmpty() || !e->webSocketPath.startsWith('/')) {
+            for (const auto& address : {e->host, e->bindHost}) {
+                const QHostAddress ip(address);
+                if (!e->family.isEmpty() && !ip.isNull() && (ip.protocol() == QAbstractSocket::IPv6Protocol) != (e->family == "ipv6")) {
+                    errors << "The IP address does not match the selected family.";
+                }
+            }
+            if (e != &provider && e->transport == "ws" && !e->webSocketPath.startsWith('/')) {
                 errors << "WebSocket paths must start with /.";
-            }
-            if (e->transport.startsWith("rfcomm") && (e->channel < 1 || e->channel > 30)) {
-                errors << "RFCOMM channels must be from 1 to 30.";
             }
         }
         for (const auto* e : {&frontend, &browser}) {
-            if (e->transport.contains("tls") || e->transport.startsWith("wss")) {
+            if (e->security == "tls") {
                 if (bridge.ownership != Ownership::External && (e->certificate.isEmpty() || e->privateKey.isEmpty())) {
                     errors << "A managed TLS bridge requires a certificate and private-key path on its host.";
                 }
@@ -356,12 +461,11 @@ namespace codexui::manager {
             }
         }
         if (browser.transport != "disabled") {
-            if (!browserTransports().contains(browser.transport) || browser.transport == frontend.transport ||
-                browser.webSocketPath != frontend.webSocketPath) {
+            if (!browserTransports().contains(browser.instance()) || browser.instance() == frontend.instance() ||
+                (frontend.transport == "ws" && browser.webSocketPath != frontend.webSocketPath)) {
                 errors << "Browser access needs a separate WebSocket listener with the same WebSocket path as the frontend.";
             }
-            if (listenersConflict(bridge, browser, bridge, frontend) ||
-                (provider.transport != "stdio" && listenersConflict(bridge, browser, appServer, provider))) {
+            if (listenersConflict(bridge, browser, bridge, frontend) || listenersConflict(bridge, browser, appServer, provider)) {
                 errors << "Browser listener conflicts with another component.";
             }
         }
@@ -372,13 +476,17 @@ namespace codexui::manager {
                 errors << "Browser address must be an HTTP(S) URL without credentials, query or fragment, backed by a WebSocket listener.";
             }
         }
-        if (uiExecutable.isEmpty() || bridgeExecutable.isEmpty() || appServerExecutable.isEmpty() || probeExecutable.isEmpty()) {
-            errors << "All executable fields must be set.";
+        const auto invalid = [](const QString& path) {
+            return path.trimmed().isEmpty() || path.contains(QChar::Null);
+        };
+        if (invalid(uiExecutable) || invalid(bridgeExecutable) || invalid(appServerExecutable) || invalid(bridgeConfig) ||
+            (!privateBridge() && (invalid(probeExecutable) || invalid(probeConfig)))) {
+            errors << "Executable and native configuration paths must be set.";
         }
+        const auto& serverHost = appServerHost();
         for (const Profile& p : others) {
             if (p.id != id) {
-                const auto& serverHost = provider.transport == "stdio" ? bridge : appServer;
-                const auto& otherHost = p.provider.transport == "stdio" ? p.bridge : p.appServer;
+                const auto& otherHost = p.appServerHost();
                 if (serverHost.key() == otherHost.key() && effectivePath(serverHost, codexHome) == effectivePath(otherHost, p.codexHome)) {
                     errors << "Another profile already uses this host and CODEX_HOME.";
                 }
@@ -402,36 +510,35 @@ namespace codexui::manager {
     ProfileStore::ProfileStore(QString filePath)
         : path(std::move(filePath)) {
     }
-    QVector<Profile> ProfileStore::load(QString* error) const {
+    QVector<Profile> ProfileStore::decode(const QJsonObject& document, QString* error) {
         error->clear();
-        QFile f(path);
         QVector<Profile> result;
-        if (f.exists()) {
-            if (!f.open(QIODevice::ReadOnly)) {
-                *error = f.errorString();
-            } else {
-                QJsonParseError parse;
-                const auto document = QJsonDocument::fromJson(f.readAll(), &parse);
-                if (parse.error != QJsonParseError::NoError || !document.isObject() || document.object().value("version").toInt() != 1 ||
-                    !document.object().value("profiles").isArray()) {
-                    *error = "Invalid or unsupported profile-store format; the file was not modified.";
+        if (document.value("version").toInt() != Version || !document.value("profiles").isArray()) {
+            *error = "Invalid or unsupported profile-store format; the file was not modified.";
+        } else {
+            const auto array = document.value("profiles").toArray();
+            for (auto it = array.cbegin(); error->isEmpty() && it != array.cend(); ++it) {
+                Profile profile = Profile::fromJson(it->toObject());
+                if (validProfile(profile, result)) {
+                    result.push_back(std::move(profile));
                 } else {
-                    const auto array = document.object().value("profiles").toArray();
-                    for (auto it = array.cbegin(); error->isEmpty() && it != array.cend(); ++it) {
-                        Profile profile = Profile::fromJson(it->toObject());
-                        if (!profile.errors(result).isEmpty() || std::any_of(result.cbegin(), result.cend(), [&](const Profile& p) {
-                                return p.id == profile.id;
-                            })) {
-                            *error = "Invalid or duplicate stored profile: " + profile.name;
-                        } else {
-                            result.push_back(std::move(profile));
-                        }
-                    }
+                    *error = "Invalid or duplicate stored profile: " + profile.name;
+                    result.clear();
                 }
             }
         }
-        if (!error->isEmpty()) {
-            result.clear();
+        return result;
+    }
+    QVector<Profile> ProfileStore::load(QString* error) const {
+        error->clear();
+        QFile file(path);
+        QVector<Profile> result;
+        if (file.exists()) {
+            if (file.open(QIODevice::ReadOnly)) {
+                result = decode(QJsonDocument::fromJson(file.readAll()).object(), error);
+            } else {
+                *error = file.errorString();
+            }
         }
         return result;
     }
@@ -441,9 +548,7 @@ namespace codexui::manager {
         QJsonArray array;
         for (auto it = profiles.cbegin(); error->isEmpty() && it != profiles.cend(); ++it) {
             const Profile& profile = *it;
-            if (!profile.errors(checked).isEmpty() || std::any_of(checked.cbegin(), checked.cend(), [&](const Profile& p) {
-                    return p.id == profile.id;
-                })) {
+            if (!validProfile(profile, checked)) {
                 *error = "Invalid or duplicate profile: " + profile.name;
             } else {
                 checked.push_back(profile);
@@ -459,7 +564,7 @@ namespace codexui::manager {
                     *error = f.errorString();
                 } else {
                     f.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-                    const auto bytes = QJsonDocument(QJsonObject{{"version", 1}, {"profiles", array}}).toJson();
+                    const auto bytes = QJsonDocument(QJsonObject{{"version", Version}, {"profiles", array}}).toJson();
                     if (f.write(bytes) != bytes.size() || !f.commit()) {
                         *error = f.errorString();
                     }

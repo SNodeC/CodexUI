@@ -10,6 +10,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 namespace codexui::nodegraph {
     struct GraphChange;
@@ -42,9 +44,8 @@ public:
   // Larger transactions are already committed and are cheaper for Qt to
   // rediscover through its bounded graph scans than to process as one event.
   static constexpr std::size_t MaximumDirectGraphReferences = 64;
-  // Graph bursts and non-authoritative diagnostics stop before the final slot,
-  // which remains available for terminal WorkerStopped delivery.
-  static constexpr std::size_t WorkerToQtReservedSlots = 1;
+  // One slot for lost account evidence, followed by one for WorkerStopped.
+  static constexpr std::size_t WorkerToQtReservedSlots = 2;
 
   ThreadChannels() = default;
   ThreadChannels(const ThreadChannels &) = delete;
@@ -58,9 +59,26 @@ public:
 
   // Worker-thread producer operations.
   [[nodiscard]] ChannelSendStatus sendGraphChanged(GraphChange change);
-  [[nodiscard]] ChannelSendStatus
-  sendProtocolDiagnostic(ProtocolDiagnostic &diagnostic);
-  [[nodiscard]] ChannelSendStatus sendWorkerStopped(WorkerStopped &stopped);
+  template <class Event>
+  [[nodiscard]] ChannelSendStatus sendEvent(Event& event) {
+      static_assert(std::is_same_v<Event, ProtocolDiagnostic> || std::is_same_v<Event, AccountEvent> ||
+                    std::is_same_v<Event, WorkerStopped>);
+      auto status = ChannelSendStatus::QueueFull;
+      if (!closed_.load(std::memory_order_acquire)) {
+          const auto size = workerToQt_.sizeApprox();
+          if (std::is_same_v<Event, WorkerStopped> || size < WorkerToQtCapacity - WorkerToQtReservedSlots) {
+              if (workerToQt_.tryEmplace(std::in_place_type<Event>, std::move(event))) {
+                  status = wakeWorkerToQt(false);
+              }
+          } else if constexpr (std::is_same_v<Event, AccountEvent>) {
+              // At higher occupancy a loss notice is already in the FIFO.
+              if (size == WorkerToQtCapacity - WorkerToQtReservedSlots && workerToQt_.tryEmplace(std::in_place_type<AccountEvent>)) {
+                  static_cast<void>(wakeWorkerToQt(false));
+              }
+          }
+      }
+      return status;
+  }
 
   // Qt-thread consumer operations.
   [[nodiscard]] EventFd::DrainResult drainWorkerToQtWake() const noexcept;

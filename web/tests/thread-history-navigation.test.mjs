@@ -75,8 +75,10 @@ test("empty browser header offers disabled navigation alongside existing present
     const session = new BrowserFrontendSession("ws://bridge.test/", () => { throw new Error("offline fixture"); });
     const markup = renderToStaticMarkup(createElement(App, {session}));
     assert.match(markup, />All checkpoints<\/button>/u);
-    assert.match(markup, /class="thread-heading-context"[\s\S]*class="turn-navigation"[\s\S]*class="thread-workspace-copy"[\s\S]*class="thread-workspace"/u);
+    assert.match(markup, /class="thread-heading-context"[\s\S]*class="thread-workspace"[\s\S]*class="conversation-facts"[\s\S]*class="checkpoint-categories"[\s\S]*class="turn-navigation"[\s\S]*class="thread-workspace-copy"/u);
     assert.match(markup, /aria-label="Previous checkpoint;[\s\S]*class="turn-outline[\s\S]*aria-label="Next checkpoint"[\s\S]*aria-label="First turn;[\s\S]*class="conversation-latest"/u);
+    const filters = markup.match(/<div class="checkpoint-categories"[^>]*>([\s\S]*?)<\/div>/u)?.[1];
+    assert.deepEqual([...filters.matchAll(/value="([^"]+)"[^>]*aria-pressed="false"/gu)].map(match => match[1]), allCheckpointCategories);
     const presentation = markup.match(/<div class="conversation-view-controls"[^>]*>([\s\S]*?)<\/div>/u)?.[1];
     assert.ok(presentation);
     assert.doesNotMatch(presentation, /class="turn-navigation"/u);
@@ -114,7 +116,7 @@ test("all 64 category selections navigate their ordered union", () => {
     const sections = checkpointSections(), expected = checkpointContract.expected;
     for (let mask = 0; mask < 64; ++mask) {
         const selected = allCheckpointCategories.filter((_, index) => mask & (1 << index));
-        const ids = expected.all.filter(id => selected.some(category => expected[category].includes(id)));
+        const ids = expected.all.filter(id => !selected.length || selected.some(category => expected[category].includes(id)));
         assert.deepEqual(checkpointDestinations(sections, selected).map(({card}) => checkpointId(card)), ids);
         for (const card of sections.flatMap(section => section.cards)) {
             const index = expected.all.indexOf(checkpointId(card));

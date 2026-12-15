@@ -3,7 +3,7 @@
 Type=Application
 Name=CodexManager
 Comment=Manage independent local and remote Codex profiles
-Exec=codex-manager
+Exec="@CMAKE_INSTALL_FULL_BINDIR@/codex-manager" --daemonize=false
 Icon=codex-manager
 Terminal=false
 Categories=Development;IDE;

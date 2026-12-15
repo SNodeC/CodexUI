@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QEvent>
+#include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -29,7 +30,6 @@
 #include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
-#include <QShortcut>
 #include <QSplitter>
 #include <QTimer>
 #include <QToolButton>
@@ -48,7 +48,6 @@
 #include <qfont.h>
 #include <qfontmetrics.h>
 #include <qicon.h>
-#include <qkeysequence.h>
 #include <qlayout.h>
 #include <qlist.h>
 #include <qmargins.h>
@@ -221,8 +220,6 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   };
   auto* previousTurn = headerButton("conversationPreviousTurn", "↑", "Previous checkpoint; current checkpoint opening when inside it");
   auto* turns = headerButton("conversationTurnOutline", "All checkpoints", "Loaded checkpoints");
-  turns->setMaximumWidth(QWIDGETSIZE_MAX);
-  turns->setMinimumWidth(140);
   auto* nextTurn = headerButton("conversationNextTurn", "↓", "Next checkpoint");
   auto* firstTurn = headerButton("conversationFirstTurn", "↥", "First turn; load earlier history if needed");
   auto* latest = headerButton("conversationLatest", "↧", "Latest output; resume following");
@@ -242,13 +239,13 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   popupLayout->setContentsMargins(6, 6, 6, 6);
   popupLayout->setSpacing(4);
   using Scope = ConversationView::NavigationScope;
-  auto* categories = new QButtonGroup(outline);
+  auto* categories = new QButtonGroup(this);
   categories->setExclusive(false);
   auto* switches = new QHBoxLayout;
   const auto addCategory = [&](Scope category, const char* icon, const char* label) {
       auto* button = headerButton("checkpointCategory", icon, label);
       button->setCheckable(true);
-      button->setChecked(true);
+      turns->setFixedWidth(std::max({140, turns->width(), turns->fontMetrics().horizontalAdvance(button->toolTip()) + 16}));
       categories->addButton(button, static_cast<int>(category));
       switches->addWidget(button);
   };
@@ -258,8 +255,6 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   addCategory(Scope::Questions, "?", "Questions & answers");
   addCategory(Scope::Answers, "↩", "Answers");
   addCategory(Scope::FinalAnswers, "✓", "Final answers");
-  switches->addStretch();
-  popupLayout->addLayout(switches);
   const auto selectedScopes = [categories] {
       ConversationView::NavigationScopes selected;
       for (auto* button : categories->buttons()) {
@@ -299,9 +294,8 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
       conversationView->followLatest();
       conversationView->setFocus(Qt::OtherFocusReason);
   });
-  const auto activate = [this, list, outline] {
-      const auto* item = list->currentItem();
-      if (item && item->flags().testFlag(Qt::ItemIsEnabled)) {
+  const auto activate = [this, outline](QTreeWidgetItem* item) {
+      if (outline->isVisible() && item && item->flags().testFlag(Qt::ItemIsEnabled)) {
           const auto key = item->data(0, Qt::UserRole).toString().toStdString();
           const auto thread = item->data(0, Qt::UserRole + 1).toString().toStdString();
           outline->close();
@@ -311,15 +305,12 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
       }
   };
   connect(list, &QTreeWidget::itemClicked, this, activate);
-  auto* accept = new QShortcut(list);
-  accept->setKeys({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)});
-  accept->setContext(Qt::WidgetShortcut);
-  connect(accept, &QShortcut::activated, this, activate);
-  const auto showOutline = [this, outline, list, turns, count, load, popupLayout, switches, selectedScopes, reveal] {
+  connect(list, &QTreeWidget::itemActivated, this, activate);
+  connect(turns, &QToolButton::clicked, this, [=, this] {
       list->clear();
       const auto selected = selectedScopes();
       const auto destinations = conversationView->checkpointDestinations(selected);
-      reveal->setVisible(!conversationView->presentationOptions().showCodexUpdates && selected.testFlag(Scope::Updates));
+      reveal->setVisible(!conversationView->presentationOptions().showCodexUpdates && (!selected || selected.testFlag(Scope::Updates)));
       count->setText(QStringLiteral("%1 loaded").arg(destinations.size()));
       const auto threadId = QString::fromStdString(conversationView->presentedThreadId());
       const bool hasMore = conversationView->conversationModel()->hasMore();
@@ -351,8 +342,8 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
       list->resizeColumnToContents(1);
       outline->ensurePolished();
       const auto margins = outline->contentsMargins() + popupLayout->contentsMargins();
-      const int chrome = margins.top() + margins.bottom() + switches->sizeHint().height() + count->sizeHint().height() +
-                         2 * popupLayout->spacing() + (reveal->isHidden() ? 0 : reveal->sizeHint().height() + popupLayout->spacing()) +
+      const int chrome = margins.top() + margins.bottom() + count->sizeHint().height() + popupLayout->spacing() +
+                         (reveal->isHidden() ? 0 : reveal->sizeHint().height() + popupLayout->spacing()) +
                          (hasMore ? load->sizeHint().height() + popupLayout->spacing() : 0);
       list->setFixedSize(std::min(420, available.width() - margins.left() - margins.right() - 12),
                          std::max(1, std::min(maximum - chrome, list->topLevelItemCount() * rowHeight)));
@@ -363,14 +354,11 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
           below.y() + outline->height() <= available.bottom() + 1 ? below.y() : turns->mapToGlobal(QPoint()).y() - outline->height();
       outline->move(std::clamp(below.x(), available.left(), available.right() - outline->width() + 1),
                     std::clamp(top, available.top(), available.bottom() - outline->height() + 1));
-      if (!outline->isVisible()) {
-          outline->show();
-          list->setFocus(Qt::PopupFocusReason);
-      }
+      outline->show();
+      list->setFocus(Qt::PopupFocusReason);
       list->doItemsLayout();
       list->scrollToItem(list->currentItem(), QAbstractItemView::PositionAtCenter);
-  };
-  connect(turns, &QToolButton::clicked, this, showOutline);
+  });
   const auto presentationToggle = [&](const char* name, PresentationIcon icon, const char* setting, bool initial) {
       auto* button = headerButton(name);
       button->setCheckable(true);
@@ -414,12 +402,8 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
                                    QSizePolicy::Preferred);
   conversationTokens->setAlignment(Qt::AlignRight | Qt::AlignTop);
   threadHeading->addWidget(conversationTitle, 2);
-  threadHeading->addWidget(conversationState);
   threadHeading->addStretch();
-  for (auto* button : {previousTurn, turns, nextTurn, firstTurn, latest}) {
-      threadHeading->addSpacing(button == firstTurn ? 4 : 0);
-      threadHeading->addWidget(button);
-  }
+  threadHeading->addWidget(conversationState);
   auto* metadata = new QHBoxLayout;
   conversationWorkspace = new QPushButton;
   conversationWorkspace->setObjectName(QStringLiteral("conversationWorkspace"));
@@ -429,8 +413,6 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   metadata->addWidget(conversationWorkspace, 1, Qt::AlignTop);
   workspaceCopy = new presentation::CopyButton(QStringLiteral("Copy thread workspace"));
   workspaceCopy->setObjectName(QStringLiteral("copyThreadWorkspace"));
-  threadHeading->addSpacing(4);
-  threadHeading->addWidget(workspaceCopy);
   connect(conversationWorkspace, &QPushButton::clicked, this, [this] {
       if (const auto action = workspaceAction) {
           action();
@@ -442,6 +424,19 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   contentLayout->addLayout(threadHeading);
   metadata->addWidget(conversationTokens, 2);
   contentLayout->addLayout(metadata);
+  auto* navigation = new QHBoxLayout;
+  navigation->addStretch();
+  for (auto* button : std::initializer_list<QToolButton*>{previousTurn, turns, nextTurn, firstTurn, latest, workspaceCopy}) {
+      navigation->addSpacing(button == firstTurn || button == workspaceCopy ? 4 : 0);
+      navigation->addWidget(button);
+  }
+  auto* checkpoints = new QFormLayout;
+  checkpoints->setRowWrapPolicy(QFormLayout::WrapLongRows);
+  checkpoints->setSpacing(4);
+  checkpoints->setLayout(0, QFormLayout::LabelRole, switches);
+  checkpoints->setLayout(0, QFormLayout::FieldRole, navigation);
+  contentLayout->addSpacing(4);
+  contentLayout->addLayout(checkpoints);
   contentLayout->addSpacing(7);
   contentLayout->addWidget(divider());
   contentLayout->addSpacing(7);
@@ -490,17 +485,18 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
       }
   };
   connect(conversationView, &ConversationView::navigationChanged, this, refreshNavigation);
-  connect(categories, &QButtonGroup::idToggled, this, [=] {
+  connect(categories, &QButtonGroup::idClicked, this, [=] {
       const auto selected = selectedScopes();
-      const int count = std::popcount(static_cast<unsigned>(selected.toInt()));
-      turns->setText(selected == Scope::All ? QStringLiteral("All checkpoints")
-                     : count == 1           ? categories->button(selected.toInt())->toolTip().replace('&', "&&")
-                     : count == 0           ? QStringLiteral("No categories")
-                                            : QStringLiteral("%1 categories").arg(count));
-      refreshNavigation();
-      if (outline->isVisible()) {
-          showOutline();
+      if (selected == Scope::All) {
+          for (auto* button : categories->buttons()) {
+              button->setChecked(false);
+          }
       }
+      const int count = std::popcount(static_cast<unsigned>(selected.toInt()));
+      turns->setText(!selected || selected == Scope::All ? QStringLiteral("All checkpoints")
+                     : count == 1                        ? categories->button(selected.toInt())->toolTip().replace('&', "&&")
+                                                         : QStringLiteral("%1 categories").arg(count));
+      refreshNavigation();
   });
   connect(conversationView->conversationModel(), &QAbstractItemModel::modelReset, outline, &QFrame::close);
   connect(conversationView->conversationModel(), &QAbstractItemModel::rowsRemoved, outline, &QFrame::close);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
 #include "manager/ProfileEditor.h"
 
+#include "manager/ManagerController.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -9,16 +11,15 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
-#include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QTabWidget>
-#include <QTimer>
 #include <QtCore/qcompare.h>
 #include <QtCore/qobjectdefs.h>
 #include <initializer_list>
@@ -207,95 +208,86 @@ namespace codexui::manager {
             });
             return group;
         };
-        auto endpointForm = [this, &bridgePaths, &appPaths](QVBoxLayout* box, Endpoint& e, bool provider) {
-            auto* group = new QGroupBox(provider ? "Bridge ↔ app-server" : "CodexUI ↔ bridge", this);
+        auto endpointForm = [this, &bridgePaths, &appPaths](QVBoxLayout* box, Endpoint& e, bool provider, bool browser = false) {
+            auto* group = new QGroupBox(browser    ? "Additional browser listener"
+                                        : provider ? "Bridge ↔ app-server"
+                                                   : "CodexUI ↔ bridge",
+                                        this);
             auto* f = new QFormLayout(group);
             box->addWidget(group);
             auto* transport = new QComboBox(group);
-            const auto keys = provider ? providerTransports() : frontendTransports();
-            for (const auto& key : keys) {
+            const auto choices = transportChoices(provider);
+            for (const auto& key : browser ? browserTransports() : choices.keys()) {
                 transport->addItem(transportLabel(key), key);
             }
-            transport->setCurrentIndex(transport->findData(e.transport));
+            transport->setCurrentIndex(transport->findData(e.instance()));
             f->addRow("Transport", transport);
-            readers_.push_back([transport, &e](Profile&) {
-                e.transport = transport->currentData().toString();
+            readers_.push_back([transport, &e, provider](Profile&) {
+                e.select(transport->currentData().toString(), provider);
             });
-            line(f, "Connect host / Bluetooth address", e.host, readers_);
-            line(f, "Listener bind host", e.bindHost, readers_, "Listener-side address; independent of the client's connect host");
+            auto* host = line(f, "Host / Bluetooth address", e.host, readers_);
+            line(f, "Bind override", e.bindHost, readers_, "Leave empty to bind the deployment host");
             auto* port = new QSpinBox(group);
-            port->setRange(1, 65535);
+            const auto ports = deploymentDefaults().value("port").toObject();
+            port->setRange(ports.value("minimum").toInt(), ports.value("maximum").toInt());
             port->setValue(e.port);
             f->addRow("Port", port);
             readers_.push_back([port, &e](Profile&) {
                 e.port = port->value();
             });
             line(f, "Unix socket", e.socketPath, readers_, {}, QFileDialog::AnyFile, provider ? &appPaths : &bridgePaths);
-            line(f, "WebSocket path", e.webSocketPath, readers_);
+            auto* path = line(f, "WebSocket path", e.webSocketPath, readers_);
             if (!provider) {
-                line(f,
-                     "Bridge TLS certificate",
-                     e.certificate,
-                     readers_,
-                     "Path on the bridge host",
-                     QFileDialog::ExistingFile,
-                     &bridgePaths);
-                line(f,
-                     "Bridge TLS private key",
-                     e.privateKey,
-                     readers_,
-                     "Path on the bridge host; never paste key material",
-                     QFileDialog::ExistingFile,
-                     &bridgePaths);
-                line(f,
-                     "Client CA certificate",
-                     e.caCertificate,
-                     readers_,
-                     "Local path used by CodexUI and the readiness client",
-                     QFileDialog::ExistingFile);
+                line(f, "Bridge TLS certificate", e.certificate, readers_, "Path on bridge host", QFileDialog::ExistingFile, &bridgePaths);
+                line(f, "Bridge TLS private key", e.privateKey, readers_, "Path on bridge host", QFileDialog::ExistingFile, &bridgePaths);
+                line(f, "Client CA certificate", e.caCertificate, readers_, "Local trust anchor", QFileDialog::ExistingFile);
                 line(f, "TLS server name (SNI)", e.serverName, readers_);
                 auto* channel = new QSpinBox(group);
-                channel->setRange(1, 30);
+                const auto channels = deploymentDefaults().value("channel").toObject();
+                channel->setRange(channels.value("minimum").toInt(), channels.value("maximum").toInt());
                 channel->setValue(e.channel);
                 f->addRow("RFCOMM channel", channel);
                 readers_.push_back([channel, &e](Profile&) {
                     e.channel = channel->value();
                 });
             }
-            const auto update = [f, transport, provider] {
-                const QString t = transport->currentData().toString();
-                for (int row = 1; row < f->rowCount(); ++row) {
-                    f->setRowVisible(row, t != "stdio");
-                }
-                if (t != "stdio") {
-                    f->setRowVisible(1, t != "unix");
-                    f->setRowVisible(2, t != "unix");
-                    f->setRowVisible(3, t.contains("ipv"));
-                    f->setRowVisible(4, t == "unix");
-                    f->setRowVisible(5, t.contains("websocket") || t.startsWith("wss"));
-                }
-                if (!provider && t != "stdio") {
-                    const bool secured = t.contains("tls") || t.startsWith("wss");
-                    for (int i = 6; i <= 9; ++i) {
-                        f->setRowVisible(i, secured);
+            const auto update = [=](bool changed) {
+                const auto mode = choices.value(transport->currentData().toString()).toObject();
+                if (changed) {
+                    if (host->text().isEmpty() || host->text() == "::1" || host->text() == "127.0.0.1") {
+                        host->setText(mode.value("host").toString());
                     }
-                    f->setRowVisible(10, t.startsWith("rfcomm"));
+                    if (port->value() == port->minimum()) {
+                        port->setValue(mode.value("port").toInt());
+                    }
+                    if (path->text().isEmpty()) {
+                        path->setText(mode.value("endpoint").toString());
+                    }
+                }
+                f->setRowVisible(1, mode.contains("host"));
+                f->setRowVisible(2, mode.contains("host"));
+                f->setRowVisible(3, mode.contains("port"));
+                f->setRowVisible(4, mode.contains("path"));
+                f->setRowVisible(5, mode.contains("endpoint"));
+                if (!provider) {
+                    for (int i = 6; i <= 9; ++i) {
+                        f->setRowVisible(i, mode.value("security") == "tls" && (!browser || i < 8));
+                    }
+                    f->setRowVisible(10, mode.contains("channel"));
                 }
             };
-            connect(transport, &QComboBox::currentIndexChanged, group, update);
-            update();
+            connect(transport, &QComboBox::currentIndexChanged, group, [update] {
+                update(true);
+            });
+            update(false);
             return transport;
         };
         auto* bridgePage = page(tabs, "Bridge", &content);
         auto* bridgeHost = hostForm(content, profile_.bridge, "Bridge process", profile_.bridgeExecutable, bridgePaths);
+        auto* bridgeForm = qobject_cast<QFormLayout*>(bridgeHost->layout());
+        line(bridgeForm, "Bridge configuration", profile_.bridgeConfig, readers_, {}, QFileDialog::ExistingFile, &bridgePaths);
         auto* frontendTransport = endpointForm(content, profile_.frontend, false);
-        auto* browserTransport = endpointForm(content, profile_.browser, false);
-        qobject_cast<QGroupBox*>(browserTransport->parentWidget())->setTitle("Additional browser listener");
-        browserTransport->clear();
-        for (const auto& key : browserTransports()) {
-            browserTransport->addItem(transportLabel(key), key);
-        }
-        browserTransport->setCurrentIndex(browserTransport->findData(profile_.browser.transport));
+        auto* browserTransport = endpointForm(content, profile_.browser, false, true);
         auto* browserForm = new QFormLayout;
         content->addLayout(browserForm);
         line(browserForm,
@@ -303,10 +295,11 @@ namespace codexui::manager {
              profile_.browserAddress,
              readers_,
              "Public HTTP(S) address if different from the listener");
-        content->addWidget(UiStyle::makeLabel("The second listener provides browser access while preserving the native connection. Leave "
-                                              "disabled to reuse an existing WebSocket frontend. Both use the same WebSocket path.",
-                                              "meta",
-                                              bridgePage));
+        auto* browserInfo = UiStyle::makeLabel(
+            "Leave the second listener disabled to reuse an existing WebSocket frontend. Both listeners use the same WebSocket path.",
+            "meta",
+            bridgePage);
+        content->addWidget(browserInfo);
         content->addStretch();
         auto* serverPage = page(tabs, "App-server", &content);
         auto* provider = endpointForm(content, profile_.provider, true);
@@ -318,9 +311,16 @@ namespace codexui::manager {
                                            "meta",
                                            serverPage);
         content->addWidget(appInfo);
-        auto* bridgeForm = qobject_cast<QFormLayout*>(bridgeHost->layout());
-        const auto updateAppHost = [appHost, provider, bridgeForm, bridgePaths, appPaths] {
+        const auto updateAppHost = [=] {
+            const bool owned = frontendTransport->currentData() == "stdio";
+            for (int row = 0; row < bridgeForm->rowCount(); ++row) {
+                bridgeForm->setRowVisible(row, !owned || row == 3 || row == 6);
+            }
+            browserTransport->parentWidget()->setVisible(!owned);
+            browserForm->setRowVisible(0, !owned);
+            browserInfo->setVisible(!owned);
             const bool stdio = provider->currentData() == "stdio";
+            bridgeHost->setTitle(owned ? "CodexUI-owned bridge" : "Bridge process");
             appHost->setTitle(stdio ? "Bridge-owned app-server executable (host follows bridge)" : "App-server process");
             auto* form = qobject_cast<QFormLayout*>(appHost->layout());
             for (int row = 0; row < form->rowCount(); ++row) {
@@ -332,12 +332,13 @@ namespace codexui::manager {
                        qobject_cast<QLineEdit*>(host->itemAt(1, QFormLayout::FieldRole)->widget())->text().trimmed().isEmpty();
             };
             for (auto* browse : bridgePaths) {
-                browse->setVisible(local(bridgeForm));
+                browse->setVisible(owned || local(bridgeForm));
             }
             for (auto* browse : appPaths) {
-                browse->setVisible(local(stdio ? bridgeForm : form));
+                browse->setVisible((owned && stdio) || local(stdio ? bridgeForm : form));
             }
         };
+        connect(frontendTransport, &QComboBox::currentIndexChanged, bridgeHost, updateAppHost);
         connect(provider, &QComboBox::currentIndexChanged, appHost, updateAppHost);
         for (auto* host : {bridgeForm, qobject_cast<QFormLayout*>(appHost->layout())}) {
             connect(qobject_cast<QComboBox*>(host->itemAt(0, QFormLayout::FieldRole)->widget()),
@@ -353,108 +354,79 @@ namespace codexui::manager {
         content->addStretch();
         auto* tools = page(tabs, "Local tools", &content);
         auto* tf = new QFormLayout;
+        tf->setRowWrapPolicy(QFormLayout::WrapLongRows);
         content->addLayout(tf);
         auto* uiExecutable = line(tf, "CodexUI executable", profile_.uiExecutable, readers_, {}, QFileDialog::ExistingFile);
         auto* probeExecutable = line(tf, "Readiness client executable", profile_.probeExecutable, readers_, {}, QFileDialog::ExistingFile);
-        auto* capabilities = new QLabel("Checking locally installed frontend transports…", tools);
-        capabilities->setWordWrap(true);
+        line(tf, "Readiness client configuration", profile_.probeConfig, readers_, {}, QFileDialog::ExistingFile);
+        const auto updateProbe = [=] {
+            tf->setRowVisible(1, frontendTransport->currentData() != "stdio");
+            tf->setRowVisible(2, frontendTransport->currentData() != "stdio");
+        };
+        connect(frontendTransport, &QComboBox::currentIndexChanged, tools, updateProbe);
+        updateProbe();
+        auto* capabilities = UiStyle::makeLabel({}, "body", tools);
         content->addWidget(capabilities);
         auto* discover = new QPushButton("Check installed transports", tools);
         content->addWidget(discover);
-        auto* uiHelp = new QProcess(this);
-        auto* probeHelp = new QProcess(this);
-        uiHelp->setProcessChannelMode(QProcess::MergedChannels);
-        probeHelp->setProcessChannelMode(QProcess::MergedChannels);
-        auto* deadline = new QTimer(this);
-        deadline->setSingleShot(true);
-        deadline->setInterval(10000);
-        connect(deadline, &QTimer::timeout, this, [uiHelp, probeHelp, capabilities, discover] {
-            uiHelp->kill();
-            probeHelp->kill();
-            capabilities->setText("Tool discovery timed out. Check executable paths, then retry.");
-            discover->setEnabled(true);
-        });
-        connect(discover, &QPushButton::clicked, this, [uiHelp, uiExecutable, discover, frontendTransport, deadline] {
+        auto* bridge = bridgeForm->itemAt(3, QFormLayout::FieldRole)->widget()->findChild<QLineEdit*>();
+        auto* ownership = bridgeHost->findChild<QComboBox*>();
+        const QMap<QString, QComboBox*> choices{{"frontend", frontendTransport}, {"browser", browserTransport}, {"provider", provider}};
+        const auto invalidate = [=, this] {
+            ++revision_;
+            for (auto* box : choices) {
+                box->setEnabled(false);
+            }
+            capabilities->setText("Check installed transports after changing executables or ownership.");
+        };
+        for (auto* edit : {uiExecutable, probeExecutable, bridge}) {
+            connect(edit, &QLineEdit::textChanged, this, invalidate);
+        }
+        connect(ownership, &QComboBox::currentIndexChanged, this, invalidate);
+        connect(discover, &QPushButton::clicked, this, [=, this] {
             discover->setEnabled(false);
-            frontendTransport->setEnabled(false);
-            deadline->start();
-            auto env = QProcessEnvironment::systemEnvironment();
-            env.insert("QT_QPA_PLATFORM", "offscreen");
-            uiHelp->setProcessEnvironment(env);
-            uiHelp->start(uiExecutable->text().trimmed(), {"--config-file", "/dev/null", "--help"});
-        });
-        connect(uiHelp,
-                &QProcess::finished,
-                this,
-                [uiHelp, probeHelp, probeExecutable, frontendTransport, deadline](int, QProcess::ExitStatus) {
-                    if (deadline->isActive()) {
-                        const auto help = uiHelp->readAllStandardOutput();
-                        auto* model = qobject_cast<QStandardItemModel*>(frontendTransport->model());
-                        for (int i = 0; i < frontendTransport->count(); ++i) {
-                            model->item(i)->setEnabled(help.contains(("codex-ui-" + frontendTransport->itemData(i).toString()).toUtf8()));
+            capabilities->setText("Checking installed transports…");
+            for (const auto& read : readers_) {
+                read(profile_);
+            }
+            ManagerController::discover(this, profile_, [=, this, revision = revision_](const QJsonObject& result) {
+                discover->setEnabled(true);
+                if (revision == revision_) {
+                    for (auto [key, box] : choices.asKeyValueRange()) {
+                        const auto available = result.value(key).toArray();
+                        auto* model = qobject_cast<QStandardItemModel*>(box->model());
+                        for (int i = 0; i < box->count(); ++i) {
+                            model->item(i)->setEnabled(available.contains(box->itemData(i).toString()));
                         }
-                        probeHelp->start(probeExecutable->text().trimmed(), {"--config-file", "/dev/null", "--help"});
+                        box->setEnabled(!available.empty());
                     }
-                });
-        connect(probeHelp,
-                &QProcess::finished,
-                this,
-                [uiHelp, probeHelp, uiExecutable, probeExecutable, frontendTransport, discover, capabilities, deadline](
-                    int, QProcess::ExitStatus) {
-                    if (deadline->isActive()) {
-                        deadline->stop();
-                        const auto help = probeHelp->readAllStandardOutput();
-                        int supported = 0;
-                        auto* model = qobject_cast<QStandardItemModel*>(frontendTransport->model());
-                        for (int i = 0; i < frontendTransport->count(); ++i) {
-                            auto* item = model->item(i);
-                            item->setEnabled(item->isEnabled() &&
-                                             help.contains(("codex-bridge-client-" + frontendTransport->itemData(i).toString()).toUtf8()));
-                            supported += item->isEnabled();
-                        }
-                        const bool current = uiHelp->program() == uiExecutable->text().trimmed() &&
-                                             probeHelp->program() == probeExecutable->text().trimmed();
-                        frontendTransport->setEnabled(current && supported > 0);
-                        discover->setEnabled(true);
-                        capabilities->setText(current ? QString::number(supported) +
-                                                            " transports supported by the local UI and readiness client. Bridge "
-                                                            "configuration is verified on its host before startup."
-                                                      : "Executable changed. Check installed transports again.");
-                    }
-                });
-        for (auto* process : {uiHelp, probeHelp}) {
-            connect(process,
-                    &QProcess::errorOccurred,
-                    this,
-                    [process, frontendTransport, discover, capabilities, deadline](QProcess::ProcessError error) {
-                        if (error == QProcess::FailedToStart) {
-                            deadline->stop();
-                            frontendTransport->setEnabled(false);
-                            discover->setEnabled(true);
-                            capabilities->setText("Tool discovery failed: " + process->errorString());
-                        }
-                    });
-        }
-        for (auto* edit : {uiExecutable, probeExecutable}) {
-            connect(edit, &QLineEdit::textChanged, this, [frontendTransport, capabilities] {
-                frontendTransport->setEnabled(false);
-                capabilities->setText("Executable changed. Check installed transports before saving.");
+                    capabilities->setText(result.value("supported").toBool() ? "Installed transports checked."
+                                                                             : "Check executables and select supported transports.");
+                }
             });
+        });
+        invalidate();
+        const auto defaults = Profile::create();
+        if (profile_.uiExecutable == defaults.uiExecutable && profile_.bridgeExecutable == defaults.bridgeExecutable &&
+            profile_.probeExecutable == defaults.probeExecutable) {
+            discover->click();
         }
-        QTimer::singleShot(0, discover, &QPushButton::click);
-        content->addWidget(
-            UiStyle::makeLabel("The existing codex-bridge-client checks transport and provider readiness without maintaining conversation "
-                               "state. Native SSH keys, agents and host verification are used; credentials are not stored in profiles.",
-                               "meta",
-                               tools));
+        content->addWidget(UiStyle::makeLabel("CodexUI reports readiness for its stdio bridge. For a listening bridge, codex-bridge-client "
+                                              "checks readiness. Keep credentials outside profiles.",
+                                              "meta",
+                                              tools));
         content->addStretch();
-        Q_UNUSED(bridgePage);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(buttons, &QDialogButtonBox::accepted, this, [this, frontendTransport] {
             for (const auto& read : readers_) {
                 read(profile_);
+            }
+            if (profile_.privateBridge()) {
+                profile_.bridge = {};
+                profile_.browser.select("disabled");
+                profile_.browserAddress.clear();
             }
             auto errors = profile_.errors(others_);
             if (!frontendTransport->isEnabled() ||
@@ -468,14 +440,6 @@ namespace codexui::manager {
                 accept();
             }
         });
-    }
-    ProfileEditor::~ProfileEditor() {
-        // Helpers must stop before QObject destroys the widgets captured by their callbacks.
-        for (auto* process : findChildren<QProcess*>()) {
-            process->disconnect(this);
-            process->kill();
-            process->waitForFinished(1000);
-        }
     }
     Profile ProfileEditor::profile() const {
         return profile_;

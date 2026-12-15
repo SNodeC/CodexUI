@@ -36,6 +36,7 @@
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QStyleOptionComboBox>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThread>
@@ -108,41 +109,58 @@ namespace {
         const auto mode = arguments.value(2);
         int result = 0;
         if (arguments.contains("-S")) {
-            std::cout << "snodec.config.comment-meta\n";
+            std::cout << "#@ snodec.meta begin document\n#@ {\"schema\":\"snodec.config.comment-meta\",\"version\":1}\n#@ snodec.meta end "
+                         "document\n";
             result = 2;
-        } else if (arguments.contains("--help")) {
+        } else if (arguments.contains("--help") || arguments.contains("--help=expanded")) {
             if (qEnvironmentVariableIsSet("CODEXMANAGER_SLOW_HELP")) {
                 QThread::msleep(200);
             }
-            std::cout << "--listen\n";
+            std::cout << "--listen\n--app-server-transport TRANSPORT:{stdio,unix,websocket-ipv4,websocket-ipv6}\n";
             for (const auto& t : frontendTransports()) {
-                std::cout << "codex-ui-" << t.toStdString() << "\ncodex-bridge-client-" << t.toStdString() << "\n";
+                std::cout << "codex-ui-" << t.toStdString() << " [OPTIONS]\n";
+                std::cout << (t == "unix" ? "codex-bridge" : "codex-bridge-" + t.toStdString()) << " [OPTIONS]\n";
+                if (t != "stdio") {
+                    std::cout << "codex-bridge-client-" << t.toStdString() << " [OPTIONS]\n";
+                }
             }
-        } else if (mode == "probe") {
-            std::cout << "{\"kind\":\"bridge.connection\",\"event\":\"opened\",\"connectionId\":\"probe\",\"role\":\"controller\"}\n"
-                         "{\"kind\":\"bridge.provider\",\"state\":\"ready\"}\n"
-                         "{\"kind\":\"bridge.controller\",\"controllerConnectionId\":\"probe\"}\n"
-                      << std::flush;
+        } else if (mode == "probe" || mode == "provider") {
+            const bool provider = mode == "provider";
+            if (provider) {
+                writeFile(qEnvironmentVariable("CODEXMANAGER_FIXTURES") + "/provider-pid",
+                          QByteArray::number(QCoreApplication::applicationPid()));
+            } else {
+                std::cout << "{\"kind\":\"bridge.connection\",\"event\":\"opened\",\"connectionId\":\"probe\",\"role\":\"controller\"}\n"
+                             "{\"kind\":\"bridge.provider\",\"state\":\"ready\"}\n"
+                             "{\"kind\":\"bridge.controller\",\"controllerConnectionId\":\"probe\"}\n"
+                          << std::flush;
+            }
             int releases = 0;
             bool signedIn = qEnvironmentVariable("CODEXMANAGER_AUTH_FIXTURE").startsWith("signed-in");
             QString loginId;
             QString loginType;
             const QString authMode = qEnvironmentVariable("CODEXMANAGER_AUTH_FIXTURE");
-            const auto emitPayload = [](const QJsonObject& payload) {
-                std::cout
-                    << QJsonDocument(QJsonObject{{"kind", "appserver"}, {"payload", payload}}).toJson(QJsonDocument::Compact).constData()
-                    << '\n'
-                    << std::flush;
+            const auto emitPayload = [provider](QJsonObject payload) {
+                if (provider) {
+                    payload.insert("jsonrpc", "2.0");
+                } else {
+                    payload = {{"kind", "appserver"}, {"payload", payload}};
+                }
+                std::cout << QJsonDocument(payload).toJson(QJsonDocument::Compact).constData() << '\n' << std::flush;
             };
             for (std::string line; std::getline(std::cin, line) && line != "quit";) {
                 if (line == "acquire") {
                     std::cout << "{\"kind\":\"bridge.controller\",\"controllerConnectionId\":\"probe\"}\n" << std::flush;
-                } else if (line.starts_with("raw ")) {
-                    const auto request = QJsonDocument::fromJson(QByteArray::fromStdString(line.substr(4))).object();
+                } else if (provider || line.starts_with("raw ")) {
+                    const auto request = QJsonDocument::fromJson(QByteArray::fromStdString(line.substr(provider ? 0 : 4))).object();
                     const auto method = request.value("method").toString();
                     const auto params = request.value("params").toObject();
                     QJsonObject result;
-                    if (method == "account/read") {
+                    if (method == "initialize") {
+                        result = {{"userAgent", "managed-stdio-fixture"}};
+                    } else if (method == "thread/list") {
+                        result = {{"data", QJsonArray{}}, {"nextCursor", QJsonValue::Null}};
+                    } else if (method == "account/read") {
                         if (!loginId.isEmpty() && (authMode == "success" || authMode == "expired")) {
                             signedIn = authMode == "success";
                             emitPayload({{"method", "account/login/completed"},
@@ -159,9 +177,11 @@ namespace {
                                             : QJsonValue(QJsonValue::Null)}};
                     } else if (method == "account/login/start") {
                         loginType = params.value("type").toString();
-                        if (authMode == "error") {
-                            emitPayload({{"id", request.value("id")},
-                                         {"error", QJsonObject{{"code", -32602}, {"message", "secret must not be logged"}}}});
+                        if (authMode == "error" || authMode == "lost") {
+                            emitPayload(
+                                {{"id", request.value("id")},
+                                 {"error",
+                                  QJsonObject{{"code", authMode == "lost" ? -32002 : -32602}, {"message", "secret must not be logged"}}}});
                         } else if (authMode == "disconnect") {
                             std::cout << "{\"kind\":\"client.connection\",\"event\":\"disconnected\"}\n" << std::flush;
                         } else if (loginType == "apiKey") {
@@ -176,7 +196,9 @@ namespace {
                             }
                             result = {{"type", loginType}, {"loginId", loginId}};
                             if (loginType == "chatgpt") {
-                                result.insert("authUrl", "https://auth.openai.com/fixture-browser");
+                                const bool oversized =
+                                    provider && QFileInfo::exists(qEnvironmentVariable("CODEXMANAGER_FIXTURES") + "/oversized");
+                                result.insert("authUrl", "https://auth.openai.com/fixture-browser" + QString(oversized ? 68000 : 0, 'x'));
                             } else {
                                 result.insert("verificationUrl", "https://auth.openai.com/codex/device");
                                 result.insert("userCode", "TEST-CODE");
@@ -188,8 +210,13 @@ namespace {
                     } else if (method == "account/logout") {
                         signedIn = false;
                     }
-                    if (!(method == "account/login/start" && (authMode == "error" || authMode == "disconnect")) &&
-                        !(method == "account/read" && authMode == "read-timeout")) {
+                    if ((authMode == "cancel-lost" && method == "account/login/cancel") ||
+                        (authMode == "logout-lost" && method == "account/logout")) {
+                        emitPayload({{"id", request.value("id")}, {"error", QJsonObject{{"code", -32020}, {"message", "secret fixture"}}}});
+                    } else if (request.contains("id") &&
+                               !(method == "account/login/start" &&
+                                 (authMode == "error" || authMode == "lost" || authMode == "disconnect")) &&
+                               !(method == "account/read" && authMode == "read-timeout")) {
                         emitPayload({{"id", request.value("id")}, {"result", result}});
                         if (authMode == "unauthorized" && method == "account/login/start") {
                             emitPayload(
@@ -241,6 +268,7 @@ namespace {
                     qFatal("Cannot open fixture launch log");
                 }
                 f.write((unit + '\n').toUtf8());
+                writeFile(root + "/" + unit + ".json", QJsonDocument(QJsonArray::fromStringList(arguments.mid(3))).toJson());
                 if (qEnvironmentVariableIsSet("CODEXMANAGER_FAIL_START")) {
                     result = 1;
                 } else {
@@ -323,7 +351,7 @@ private slots:
         if (remote) {
             p.bridge.ownership = Ownership::Ssh;
             p.bridge.sshTarget = "fixture-host";
-            p.frontend.transport = "ipv4";
+            p.frontend.select("ipv4");
         }
         QVERIFY(QDir().mkpath(p.codexHome));
         writeFile(p.codexHome + "/conversation", "fixture data");
@@ -468,7 +496,8 @@ private slots:
     }
     void authenticationFailuresAndCancellation_data() {
         QTest::addColumn<QString>("mode");
-        for (const auto* mode : {"pending", "error", "disconnect", "controller", "expired", "early"}) {
+        for (const auto* mode :
+             {"pending", "error", "lost", "cancel-lost", "logout-lost", "disconnect", "controller", "expired", "early"}) {
             QTest::newRow(mode) << QString(mode);
         }
     }
@@ -483,7 +512,15 @@ private slots:
         runtime.start(false);
         QTRY_COMPARE(runtime.accountState(), ProfileRuntime::AccountState::SignedOut);
         QTRY_VERIFY(runtime.ready());
-        runtime.signIn("chatgptDeviceCode");
+        if (mode == "logout-lost") {
+            runtime.signOut();
+        } else {
+            runtime.signIn("chatgptDeviceCode");
+            if (mode == "cancel-lost") {
+                QTRY_VERIFY(!runtime.loginCode().isEmpty());
+                runtime.cancelLogin();
+            }
+        }
         if (mode == "early") {
             QTRY_VERIFY(!runtime.authenticating());
             QTRY_COMPARE(runtime.accountState(), ProfileRuntime::AccountState::SignedIn);
@@ -508,6 +545,10 @@ private slots:
         } else if (mode == "controller") {
             QVERIFY(!runtime.authenticating());
             QVERIFY(runtime.authenticationMessage().contains("control"));
+        } else if (mode.endsWith("lost")) {
+            QTRY_VERIFY(!runtime.authenticating());
+            QVERIFY(runtime.authenticationMessage().contains("unknown"));
+            QVERIFY(!runtime.logs().contains("secret"));
         } else if (mode == "disconnect") {
             QTRY_VERIFY(!runtime.authenticating());
             QCOMPARE(runtime.accountState(), ProfileRuntime::AccountState::Unknown);
@@ -630,6 +671,13 @@ private slots:
                 QCOMPARE(dialog->width(), width);
                 QCOMPARE(dialog->height(), height);
                 QCOMPARE(area->horizontalScrollBar()->maximum(), 0);
+                QStyleOptionComboBox option;
+                option.initFrom(method);
+                const auto edit = method->style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, method);
+                for (int i = 0; i < method->count(); ++i) {
+                    const auto text = method->itemText(i);
+                    QVERIFY2(method->fontMetrics().horizontalAdvance(text) <= edit.width(), qPrintable(stage + " " + text));
+                }
                 for (auto* label : area->findChildren<QLabel*>()) {
                     if (label->isVisible() && !label->text().isEmpty()) {
                         QVERIFY2(label->height() >= label->heightForWidth(label->width()), qPrintable(stage + ": " + label->text()));
@@ -804,7 +852,11 @@ private slots:
         QTest::mouseClick(*details, Qt::LeftButton);
         auto renamed = p;
         renamed.name = "Changed from browser";
-        QVERIFY(manager.request("save", {{"configuration", renamed.toJson()}, {"revision", 1}}).isEmpty());
+        std::optional<QJsonObject> saved;
+        manager.dispatch("save", {{"configuration", renamed.toJson()}, {"revision", 1}}, [&](auto result) {
+            saved = result;
+        });
+        QTRY_VERIFY(saved && saved->isEmpty());
         const auto labels = window.findChildren<QLabel*>();
         QVERIFY(std::any_of(labels.cbegin(), labels.cend(), [&](QLabel* label) {
             return label->text() == renamed.name;
@@ -830,7 +882,7 @@ private slots:
         auto p = Profile::create("Browser profile");
         p.codexHome = dir.filePath("home");
         QVERIFY(p.browserUrl().isEmpty());
-        p.browser.transport = "websocket-ipv4";
+        p.browser.select("websocket-ipv4");
         p.browser.port = 4812;
         QCOMPARE(QUrlQuery(QUrl(p.browserUrl())).queryItemValue("bridge"), QString("ws://127.0.0.1:4812/codex"));
         QVERIFY(p.errors().isEmpty());
@@ -854,9 +906,10 @@ private slots:
         p.browserAddress = "https://user:secret@example.test/";
         QVERIFY(!p.errors().isEmpty());
         p.browserAddress.clear();
-        p.browser.transport = "unix";
+        p.browser.select("unix");
         QVERIFY(!p.errors().isEmpty());
-        p.browser.transport = "websocket-ipv6";
+        p.browser.select("websocket-ipv6");
+        p.browser.port = 4812;
         p.browser.host = "::1";
         QCOMPARE(QUrlQuery(QUrl(p.browserUrl())).queryItemValue("bridge"), QString("ws://[::1]:4812/codex"));
     }
@@ -880,6 +933,314 @@ private slots:
         QVERIFY(finished.first().at(1).toBool());
         QVERIFY(manager.profiles().isEmpty());
         QVERIFY(!QFileInfo::exists(p.codexHome));
+    }
+    void profileDocumentRoundTrip() {
+        FixtureTools tools;
+        ProfileStore exported(tools.dir.filePath("export.json"));
+        auto a = Profile::create("First"), b = Profile::create("Second");
+        a.codexHome = tools.dir.filePath("first home");
+        b.codexHome = tools.dir.filePath("second home");
+        b.frontend.select("stdio");
+        QString error;
+        QVERIFY2(exported.save({a, b}, &error), qPrintable(error));
+        QFile file(exported.filePath());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto document = QJsonDocument::fromJson(file.readAll()).object();
+        ManagerController local(tools.dir.filePath("native.json"));
+        ManagerController web(tools.dir.filePath("web.json"));
+        QCOMPARE(document.value("version"), web.request("state", {}).value("profileVersion"));
+        const auto profiles = exported.load(&error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(local.importProfiles(profiles, local.revision()).isEmpty());
+        document.insert("revision", web.revision());
+        QVERIFY(web.request("import", document).isEmpty());
+        QCOMPARE(web.profiles().size(), 2);
+        for (const auto& p : local.profiles()) {
+            const auto state = web.request("state", {{"id", p.id}});
+            QCOMPARE(state.value("detail").toObject().value("configuration").toObject(), p.toJson());
+        }
+        const int revision = web.revision();
+        document.insert("revision", revision);
+        QVERIFY(!web.request("import", document).value("error").toString().isEmpty());
+        document.insert("profiles", QJsonArray{Profile::create().toJson()});
+        document.insert("version", -1);
+        QVERIFY(!web.request("import", document).value("error").toString().isEmpty());
+        QCOMPARE(web.revision(), revision);
+        QCOMPARE(ProfileStore(web.storePath()).load(&error).size(), 2);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+    void persistedOwnership() {
+        auto profile = Profile::create("Ownership");
+        profile.provider.transport = "unix";
+        QString error;
+        for (const auto& component : {"bridge", "appServer"}) {
+            auto json = profile.toJson();
+            auto host = json.value(component).toObject();
+            for (const auto& value : QJsonArray{QJsonValue::Null, true, "0", 0.3, -1, 3, 1e15}) {
+                host.insert("ownership", value);
+                json.insert(component, host);
+                QVERIFY(!Profile::fromJson(json).errors().isEmpty());
+            }
+            host.remove("ownership");
+            json.insert(component, host);
+            QVERIFY(ProfileStore::decode({{"version", 2}, {"profiles", QJsonArray{json}}}, &error).isEmpty());
+            QVERIFY(!error.isEmpty());
+            json.remove(component);
+            QVERIFY(!Profile::fromJson(json).errors().isEmpty());
+        }
+        QVERIFY(Profile::fromJson(profile.toJson()).errors().isEmpty());
+        QVERIFY(Profile::create().errors().isEmpty());
+    }
+
+    void deploymentValidation() {
+        FixtureTools tools;
+        const auto v1 = tools.dir.filePath("profiles.json");
+        const QByteArray original = R"({"version":1,"profiles":[]})";
+        writeFile(v1, original);
+        ManagerController old(v1);
+        QVERIFY(!old.error().isEmpty());
+        std::optional<QJsonObject> rejected;
+        old.save(Profile::create(), old.revision(), [&](auto result) {
+            rejected = result;
+        });
+        QTRY_VERIFY(rejected && rejected->contains("error"));
+        QFile file(v1);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), original);
+        auto p = Profile::create("Default IP endpoint");
+        auto json = p.toJson();
+        auto deployment = json.value("deployment").toObject();
+        deployment.insert("bridge", QJsonObject{});
+        json.insert("deployment", deployment);
+        const auto defaults = Profile::fromJson(json);
+        QCOMPARE(defaults.frontend.instance(), QString("tls-ipv4"));
+        QCOMPARE(defaults.frontend.host, QString("127.0.0.1"));
+        QCOMPARE(defaults.frontend.port, 4600);
+        QVERIFY(!defaults.errors().isEmpty());
+        deployment["bridge"] = QJsonObject{{"transport", "ws"}, {"family", "ipv6"}};
+        json["deployment"] = deployment;
+        json["frontend"] = QJsonObject{{"certificate", "cert"}, {"privateKey", "key"}, {"caCertificate", "ca"}};
+        const auto wss = Profile::fromJson(json);
+        QVERIFY2(wss.errors().isEmpty(), qPrintable(wss.errors().join('\n')));
+        QCOMPARE(wss.frontend.instance(), QString("wss-ipv6"));
+        QCOMPARE(wss.frontend.host, QString("::1"));
+        QCOMPARE(wss.frontend.webSocketPath, QString("/codex"));
+        for (const auto& invalid : {QJsonObject{{"transport", "ipv4"}},
+                                    QJsonObject{{"transport", "tcp"}, {"security", "plain"}},
+                                    QJsonObject{{"transport", "stdio"}},
+                                    QJsonObject{{"family", "ipv4"}, {"host", "::1"}},
+                                    QJsonObject{{"transport", "tcp"}, {"port", 65536}},
+                                    QJsonObject{{"transport", "unix"}, {"port", 80}}}) {
+            deployment["bridge"] = invalid;
+            json["deployment"] = deployment;
+            QVERIFY(!Profile::fromJson(json).errors().isEmpty());
+        }
+        p.frontend.select("stdio");
+        p.provider.select("websocket-ipv6", true);
+        p.appServer.ownership = Ownership::External;
+        json = p.toJson();
+        deployment = json.value("deployment").toObject();
+        QVERIFY(!deployment.contains("controller") && !json.contains("bridge") && !json.contains("frontend"));
+        QCOMPARE(Profile::fromJson(json).toJson(), json);
+        const auto mixed = LaunchPlan::forProfile(p);
+        QCOMPARE(mixed.backends.size(), 1);
+        QCOMPARE(mixed.backends.front().host.ownership, Ownership::External);
+        QVERIFY(mixed.ui.homeLock.isEmpty());
+        QVERIFY(mixed.child.command.arguments.contains("codex-bridge-app-server-websocket-ipv6"));
+        for (const auto& invalid : {QJsonObject{{"transport", "ws"}},
+                                    QJsonObject{{"transport", "ws"}, {"security", "tls"}},
+                                    QJsonObject{{"transport", "tcp"}},
+                                    QJsonObject{{"transport", "stdio"}, {"host", "::1"}}}) {
+            deployment["app-server"] = invalid;
+            json["deployment"] = deployment;
+            QVERIFY(!Profile::fromJson(json).errors().isEmpty());
+        }
+        p.browser.select("websocket-ipv4");
+        QVERIFY(!p.errors().isEmpty());
+    }
+    void privateEditor() {
+        FixtureTools tools;
+        auto p = Profile::create("Private editor");
+        p.probeExecutable = tools.dir.filePath("absent");
+        ProfileEditor editor(p, {});
+        editor.show();
+        QComboBox* transport = nullptr;
+        for (auto* combo : editor.findChildren<QComboBox*>()) {
+            if (combo->findData("rfcomm") >= 0) {
+                transport = combo;
+            }
+        }
+        QVERIFY(transport);
+        QVERIFY(!transport->isEnabled());
+        for (auto* button : editor.findChildren<QPushButton*>()) {
+            if (button->text() == "Check installed transports") {
+                button->click();
+            }
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(transport->isEnabled(), 5000);
+        transport->setCurrentIndex(transport->findData("stdio"));
+        for (auto* line : editor.findChildren<QLineEdit*>()) {
+            if (line->accessibleName().startsWith("Readiness client")) {
+                QVERIFY(!line->isVisibleTo(line->parentWidget()->parentWidget()));
+            }
+        }
+        auto* buttons = editor.findChild<QDialogButtonBox*>();
+        QVERIFY(buttons);
+        QTimer::singleShot(0, &editor, [] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                box->accept();
+            }
+        });
+        buttons->button(QDialogButtonBox::Save)->click();
+        QCOMPARE(editor.result(), int(QDialog::Accepted));
+        QVERIFY(editor.profile().privateBridge());
+        QVERIFY(!editor.profile().toJson().value("deployment").toObject().contains("controller"));
+    }
+    void privateEditorDiscovery() {
+        FixtureTools tools;
+        auto p = Profile::create("Private discovery");
+        p.frontend.select("stdio");
+        p.probeExecutable = tools.dir.filePath("missing");
+        ProfileEditor editor(p, {});
+        editor.show();
+        const auto combos = editor.findChildren<QComboBox*>();
+        auto item = std::find_if(combos.cbegin(), combos.cend(), [](QComboBox* box) {
+            return box->findData("stdio") >= 0 && box->findData("wss-ipv6") >= 0;
+        });
+        QVERIFY(item != combos.cend());
+        auto* transport = *item;
+        const auto available = [transport](const QString& name) {
+            return transport->model()->flags(transport->model()->index(transport->findData(name), 0)).testFlag(Qt::ItemIsEnabled);
+        };
+        QVERIFY(!transport->isEnabled());
+        for (auto* button : editor.findChildren<QPushButton*>()) {
+            if (button->text() == "Check installed transports") {
+                button->click();
+            }
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(transport->isEnabled(), 5000);
+        QVERIFY(available("stdio"));
+        QVERIFY(!available("unix"));
+        QVERIFY(!available("wss-ipv6"));
+    }
+
+    void conflictingPrivateConfiguration() {
+        const auto bridge = QStandardPaths::findExecutable("codex-bridge");
+        QVERIFY(!bridge.isEmpty());
+        FixtureTools tools;
+        auto p = Profile::create("Conflicting native file");
+        p.frontend.select("stdio");
+        p.bridgeExecutable = bridge;
+        p.bridgeConfig = tools.dir.filePath("extra listener.conf");
+        p.codexHome = tools.dir.filePath("unused home");
+        writeFile(p.bridgeConfig, "codex-bridge-ipv4.disabled=false\n");
+        ProfileRuntime runtime(p);
+        runtime.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 5000);
+        QVERIFY2(runtime.logs().contains("Enable only the stdio frontend"), qPrintable(runtime.logs().left(300)));
+        QVERIFY(!runtime.ready());
+        QVERIFY(!QFileInfo::exists(tools.dir.filePath("starts")));
+    }
+    void privateStdioSession() {
+        const auto bridge = QStandardPaths::findExecutable("codex-bridge");
+        QVERIFY(!bridge.isEmpty());
+        FixtureTools tools;
+        qputenv("CODEXMANAGER_AUTH_FIXTURE", "success");
+        auto p = Profile::create("Private");
+        p.frontend.select("stdio");
+        p.uiExecutable = CODEXMANAGER_UI_EXECUTABLE;
+        p.probeExecutable = tools.dir.filePath("no readiness probe");
+        p.bridgeExecutable = tools.dir.filePath("bridge with ' and \" and $HOME");
+        p.bridgeConfig = tools.dir.filePath("my bridge.conf");
+        p.appServerExecutable = tools.dir.filePath("app server's fixture");
+        p.codexHome = tools.dir.filePath("home with spaces");
+        QVERIFY(QFile::link(bridge, p.bridgeExecutable));
+        writeFile(p.bridgeConfig, "codex-bridge.disabled=true\ncodex-bridge-stdio.disabled=false\n");
+        writeFile(p.appServerExecutable,
+                  ("#!/bin/sh\nexec " + quote(QCoreApplication::applicationFilePath()) + " --fixture provider \"$@\"\n").toUtf8(),
+                  true);
+        QVERIFY2(p.errors().isEmpty(), qPrintable(p.errors().join('\n')));
+        const auto plan = LaunchPlan::forProfile(p);
+        QCOMPARE(plan.ui.homeLock, p.codexHome + "/.codexmanager-runtime.lock");
+        QVERIFY(plan.backends.isEmpty() && plan.probe.program.isEmpty());
+        auto manager = std::make_unique<ProfileRuntime>(p);
+        manager->check();
+        QTRY_VERIFY(!manager->busy());
+        QVERIFY(!manager->ready());
+        QVERIFY(!QFileInfo::exists(p.codexHome));
+        manager->start(false);
+        QFile args(tools.dir.filePath(p.unit("ui") + ".json"));
+        QTRY_VERIFY_WITH_TIMEOUT(args.exists() || !manager->busy(), 15000);
+        QVERIFY2(args.open(QIODevice::ReadOnly), qPrintable(manager->logs().left(500)));
+        QStringList launched;
+        for (const auto& value : QJsonDocument::fromJson(args.readAll()).array()) {
+            launched.push_back(value.toString());
+        }
+        QCOMPARE(launched, serviceStart(plan.ui).arguments);
+        QVERIFY(!manager->ready());
+        QProcess ui;
+        auto env = QProcessEnvironment::systemEnvironment();
+        for (const auto& arg : launched) {
+            if (arg.startsWith("--setenv=")) {
+                const auto separator = arg.indexOf('=', 9);
+                env.insert(arg.mid(9, separator - 9), arg.mid(separator + 1));
+            }
+        }
+        ui.setProcessEnvironment(env);
+        ui.setProcessChannelMode(QProcess::MergedChannels);
+        auto command = launched.mid(launched.indexOf("--") + 1);
+        const auto program = command.takeFirst();
+        ui.start(program, command);
+        QVERIFY(ui.waitForStarted());
+        auto stopUi = qScopeGuard([&] {
+            if (ui.state() != QProcess::NotRunning) {
+                ui.terminate();
+                ui.waitForFinished(10000);
+            }
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(manager->ready() || ui.state() == QProcess::NotRunning || !manager->busy(), 12000);
+        QVERIFY2(manager->ready(), qPrintable(manager->status() + manager->logs().left(500) + ui.readAll().right(1500)));
+        using State = ProfileRuntime::AccountState;
+        QTRY_COMPARE(manager->accountState(), State::SignedOut);
+        QVERIFY(manager->authenticationAvailable());
+        manager->signIn("chatgptDeviceCode");
+        QTRY_COMPARE(manager->loginCode(), QString("TEST-CODE"));
+        manager->refreshAccount();
+        QTRY_COMPARE(manager->accountState(), State::SignedIn);
+        QVERIFY(manager->accountStatus().contains("fixture@example.test"));
+        manager.reset();
+        QCOMPARE(ui.state(), QProcess::Running);
+        ProfileRuntime reattached(p);
+        reattached.check();
+        QTRY_VERIFY(reattached.ready());
+        QTRY_COMPARE(reattached.accountState(), State::SignedIn);
+        reattached.signOut();
+        QTRY_COMPARE(reattached.accountState(), State::SignedOut);
+        reattached.signIn("apiKey", "sk-fixture-not-a-secret");
+        QTRY_COMPARE(reattached.accountState(), State::SignedIn);
+        writeFile(tools.dir.filePath("oversized"), "1");
+        reattached.signIn("chatgpt");
+        QTRY_VERIFY(reattached.authenticationMessage().contains("unknown"));
+        QVERIFY(!reattached.authenticating());
+        QCOMPARE(ui.state(), QProcess::Running);
+        reattached.check();
+        QTRY_VERIFY(reattached.ready());
+        QTRY_COMPARE(reattached.accountState(), State::SignedIn);
+        QVERIFY(!reattached.logs().contains("fixture-browser"));
+        QVERIFY(!reattached.logs().contains("sk-fixture"));
+        QFile starts(tools.dir.filePath("starts"));
+        QVERIFY(starts.open(QIODevice::ReadOnly));
+        QCOMPARE(starts.readAll(), (p.unit("ui") + '\n').toUtf8());
+        QFile pid(tools.dir.filePath("provider-pid"));
+        QVERIFY(pid.open(QIODevice::ReadOnly));
+        const auto provider = "/proc/" + QString::fromUtf8(pid.readAll());
+        QVERIFY(QFileInfo::exists(provider));
+        ui.terminate();
+        QVERIFY(ui.waitForFinished(12000));
+        QTRY_VERIFY(!reattached.ready());
+        QCOMPARE(reattached.accountState(), State::Unknown);
+        QVERIFY(!QFileInfo::exists(provider));
+        QVERIFY(!ui.readAll().contains("sk-fixture"));
     }
     void profileStorageAndConflicts() {
         QTemporaryDir dir;
@@ -907,25 +1268,25 @@ private slots:
         collision.frontend.socketPath = p.frontend.socketPath;
         QVERIFY(!collision.errors({p}).isEmpty());
         auto networkA = Profile::create(), networkB = Profile::create();
-        networkA.frontend.transport = "ipv4";
-        networkB.frontend.transport = "websocket-ipv4";
+        networkA.frontend.select("ipv4");
+        networkB.frontend.select("websocket-ipv4");
         networkB.frontend.bindHost = "127.0.0.2";
         QVERIFY(networkB.errors({networkA}).isEmpty());
         networkA.frontend.bindHost = "0.0.0.0";
         QVERIFY(!networkB.errors({networkA}).isEmpty());
         auto mixed = Profile::create();
-        mixed.provider.transport = "stdio";
+        mixed.provider.select("stdio", true);
         mixed.appServer.ownership = Ownership::Ssh;
         mixed.appServer.sshTarget = "unused-old-host";
         QVERIFY(mixed.errors().isEmpty());
-        mixed.provider.transport = "unix";
+        mixed.provider.select("unix", true);
         QVERIFY(!mixed.errors().isEmpty());
-        mixed.provider.transport = "websocket-ipv4";
+        mixed.provider.select("websocket-ipv4", true);
         mixed.appServer = Host{};
         QVERIFY(!mixed.errors().isEmpty());
         mixed.appServer.ownership = Ownership::External;
         QVERIFY(mixed.errors().isEmpty());
-        mixed.provider.transport = "unix";
+        mixed.provider.select("unix", true);
         mixed.appServer = Host{};
         mixed.provider.socketPath = mixed.frontend.socketPath;
         QVERIFY(!mixed.errors().isEmpty());
@@ -942,13 +1303,13 @@ private slots:
                 p.bridge.sshTarget = "bridge-host";
             }
             if (scenario == 2 || scenario == 4 || remoteBridge) {
-                p.frontend.transport = "ipv4";
+                p.frontend.select("ipv4");
             }
             if (scenario == 3 || scenario == 4 || scenario == 5 || scenario == 9) {
-                p.provider.transport = "unix";
+                p.provider.select("unix", true);
             }
             if (scenario == 6 || scenario == 7 || scenario == 10 || scenario == 11) {
-                p.provider.transport = "websocket-ipv4";
+                p.provider.select("websocket-ipv4", true);
             }
             if (scenario == 5 || scenario == 6) {
                 p.appServer.ownership = Ownership::External;
@@ -981,14 +1342,81 @@ private slots:
         QVERIFY(!QFileInfo::exists("SHOULD_NOT_EXIST"));
         for (const auto& transport : frontendTransports()) {
             auto p = Profile::create();
-            p.frontend.transport = transport;
+            p.frontend.select(transport);
             const auto plan = LaunchPlan::forProfile(p);
             QVERIFY(plan.ui.command.arguments.contains("codex-ui-" + transport));
-            QVERIFY(plan.probe.arguments.contains("codex-bridge-client-" + transport));
+            if (transport == "stdio") {
+                QVERIFY(plan.probe.program.isEmpty());
+                QVERIFY(plan.backends.isEmpty());
+                QVERIFY(plan.ui.command.arguments.contains("--exec"));
+                QVERIFY(plan.child.command.arguments.contains("codex-bridge-stdio"));
+            } else {
+                QVERIFY(plan.probe.arguments.contains("codex-bridge-client-" + transport));
+            }
             if (transport != "unix") {
                 QVERIFY(plan.ui.command.arguments.contains("--disabled=true"));
             }
         }
+    }
+    void homeLock_data() {
+        QTest::addColumn<QString>("provider");
+        QTest::newRow("bridge-owned") << QString("stdio");
+        QTest::newRow("separate") << QString("unix");
+    }
+    void homeLock() {
+        QFETCH(QString, provider);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto profile = Profile::create();
+        profile.provider.select(provider, true);
+        profile.codexHome = directory.filePath("home with spaces");
+        QVERIFY(QDir().mkpath(profile.codexHome));
+        auto& executable = provider == "stdio" ? profile.bridgeExecutable : profile.appServerExecutable;
+        executable = directory.filePath("service with spaces");
+        writeFile(executable,
+                  "#!/bin/sh\n"
+                  "case \"$1 $2\" in\n"
+                  "  \"app-server --help\") echo --listen; exit 0;;\n"
+                  "  -S\\ *) echo '#@ snodec.meta begin document'; echo '#@ {\"schema\":\"snodec.config.comment-meta\"}'; exit 0;;\n"
+                  "esac\n"
+                  "echo $$\n"
+                  "read -r input\n",
+                  true);
+        const auto plan = LaunchPlan::forProfile(profile);
+        const auto& owner = plan.backends.first();
+        const auto service = serviceStart(owner);
+        const auto invocation = service.arguments.mid(service.arguments.indexOf("--") + 1);
+        const auto manual = owner.launchCommand();
+        QCOMPARE(invocation, QStringList{manual.program} + manual.arguments);
+        QCOMPARE(invocation.count(executable), 1);
+        for (const auto& other : plan.backends.mid(1) + QVector<Component>{plan.ui}) {
+            QVERIFY(!serviceStart(other).arguments.contains("flock"));
+        }
+
+        QProcess running;
+        running.start(invocation.first(), invocation.mid(1));
+        QVERIFY(running.waitForReadyRead());
+        QCOMPARE(running.readLine().trimmed().toLongLong(), running.processId());
+        const auto inspection = owner.configurationCheck();
+        QProcess checking;
+        checking.start(inspection.program, inspection.arguments);
+        QVERIFY(checking.waitForFinished());
+        QVERIFY(owner.acceptsConfiguration(checking.exitCode(), QString::fromUtf8(checking.readAllStandardOutput())));
+
+        QProcess competing;
+        competing.start(invocation.first(), invocation.mid(1));
+        competing.closeWriteChannel();
+        QVERIFY(competing.waitForFinished());
+        QCOMPARE(competing.exitCode(), 1);
+        QVERIFY(competing.readAllStandardOutput().isEmpty());
+        running.terminate();
+        QVERIFY(running.waitForFinished());
+        competing.start(invocation.first(), invocation.mid(1));
+        QVERIFY(competing.waitForReadyRead());
+        QCOMPARE(competing.readLine().trimmed().toLongLong(), competing.processId());
+        competing.write("stop\n");
+        QVERIFY(competing.waitForFinished());
+        QCOMPARE(competing.exitCode(), 0);
     }
     void independentHomesAndOwnedLifecycle() {
         FixtureTools tools;
@@ -1025,7 +1453,7 @@ private slots:
         FixtureTools tools;
         auto p = Profile::create("External");
         p.bridge.ownership = Ownership::External;
-        p.provider.transport = "websocket-ipv4";
+        p.provider.select("websocket-ipv4", true);
         p.appServer.ownership = Ownership::External;
         p.probeExecutable = tools.dir.filePath("probe");
         p.codexHome = tools.dir.filePath("external-home");
@@ -1038,7 +1466,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!external.busy(), 10000);
         p.bridge.ownership = Ownership::Ssh;
         p.bridge.sshTarget = "remote";
-        p.frontend.transport = "ipv4";
+        p.frontend.select("ipv4");
         qputenv("CODEXMANAGER_FAIL_SSH", "1");
         ProfileRuntime remote(p);
         remote.start(false);
@@ -1071,8 +1499,8 @@ private slots:
         p.bridge.sshTarget = "host-b";
         p.appServer.ownership = Ownership::Ssh;
         p.appServer.sshTarget = "host-b";
-        p.provider.transport = "unix";
-        p.frontend.transport = "ipv4";
+        p.provider.select("unix", true);
+        p.frontend.select("ipv4");
         p.probeExecutable = tools.dir.filePath("probe");
         {
             ProfileRuntime runtime(p);
@@ -1134,7 +1562,7 @@ private slots:
         for (const auto& transport : browserTransports().mid(1)) {
             auto profile = Profile::create();
             profile.bridgeExecutable = bridge;
-            profile.browser.transport = transport;
+            profile.browser.select(transport);
             profile.browser.port = 4812;
             profile.browser.certificate = profile.browser.privateKey = certificate;
             profile.browser.webSocketPath = profile.frontend.webSocketPath = "/selected-profile";
@@ -1152,6 +1580,48 @@ private slots:
             QVERIFY(output.contains("codex-bridge-" + transport));
         }
     }
+    void rejectedCommandConfigurations_data() {
+        QTest::addColumn<QString>("program");
+        for (const auto* name : {"codex-bridge", "codex-bridge-client", "codex-ui"}) {
+            QTest::newRow(name) << QString::fromLatin1(name);
+        }
+    }
+    void rejectedCommandConfigurations() {
+        QFETCH(QString, program);
+        const auto executable = program == "codex-ui" ? QString(CODEXMANAGER_UI_EXECUTABLE) : QStandardPaths::findExecutable(program);
+        QVERIFY(!executable.isEmpty());
+        const Component component{program, Host{}, {}, {executable, {"--config-file", "/dev/null", program + "-unavailable"}, {}, {}}};
+        const auto check = component.configurationCheck();
+        QProcess process;
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(check.program, check.arguments);
+        QVERIFY(process.waitForFinished(10000));
+        const auto output = QString::fromUtf8(process.readAllStandardOutput());
+        QVERIFY(output.contains(program + "-unavailable"));
+        QVERIFY(output.contains("snodec.config.comment-meta"));
+        QVERIFY(!component.acceptsConfiguration(process.exitCode(), output));
+    }
+    void inheritedBridgeDescriptors() {
+        QTemporaryDir dir;
+        auto p = Profile::create();
+        p.bridgeExecutable = QStandardPaths::findExecutable("codex-bridge");
+        p.bridgeConfig = dir.filePath("bridge.conf");
+        const auto inspect = [&](const Component& component) {
+            const auto check = component.configurationCheck();
+            QProcess process;
+            process.start(check.program, check.arguments);
+            const bool finished = process.waitForFinished(5000);
+            return finished && component.acceptsConfiguration(process.exitCode(), QString::fromUtf8(process.readAllStandardOutput()));
+        };
+        writeFile(p.bridgeConfig, "codex-bridge-stdio.disabled=false\n");
+        QVERIFY(!inspect(LaunchPlan::forProfile(p).backends.last()));
+        p.frontend.select("stdio");
+        for (const auto* setting : {"input-fd=8", "output-fd=2", "ownership=\"borrow\""}) {
+            writeFile(p.bridgeConfig, QByteArray("codex-bridge-stdio.local.") + setting + "\n");
+            QVERIFY(!inspect(LaunchPlan::forProfile(p).child));
+        }
+    }
+
     void installedCommandConfigurations() {
         QTemporaryDir dir;
         const QString bridge = QStandardPaths::findExecutable("codex-bridge");
@@ -1167,13 +1637,14 @@ private slots:
                 p.bridgeExecutable = bridge;
                 p.probeExecutable = probe;
                 p.uiExecutable = CODEXMANAGER_UI_EXECUTABLE;
-                p.provider.transport = provider;
-                p.frontend.transport = transport;
+                p.provider.select(provider, true);
+                p.frontend.select(transport);
                 if (transport.contains("ipv6")) {
                     p.frontend.host = "::1";
                     p.frontend.bindHost = "::1";
                 }
                 if (transport.startsWith("rfcomm")) {
+                    p.frontend.channel = 1;
                     p.frontend.host = "00:00:00:00:00:00";
                     p.frontend.bindHost = p.frontend.host;
                 }
@@ -1181,8 +1652,10 @@ private slots:
                 p.frontend.privateKey = certificate;
                 p.frontend.caCertificate = certificate;
                 const auto plan = LaunchPlan::forProfile(p);
-                QVector<Component> components{
-                    plan.backends.last(), plan.ui, {"Probe", Host{}, {}, {p.probeExecutable, plan.probe.arguments, {}, {}}}};
+                QVector<Component> components{p.privateBridge() ? plan.child : plan.backends.last(), plan.ui};
+                if (!p.privateBridge()) {
+                    components.push_back({"Probe", Host{}, {}, plan.probe});
+                }
                 for (const auto& component : components) {
                     const auto check = component.configurationCheck();
                     QProcess process;
@@ -1234,7 +1707,7 @@ private slots:
         QCOMPARE(editor.result(), int(QDialog::Accepted));
         QCOMPARE(editor.profile().name, QString("After & independent"));
         QCOMPARE(editor.profile().description, QString("First paragraph\n\nSecond paragraph"));
-        QCOMPARE(editor.profile().frontend.transport, QString("websocket-ipv6"));
+        QCOMPARE(editor.profile().frontend.instance(), QString("websocket-ipv6"));
     }
     void editorLocalPathSelection() {
         FixtureTools tools;
@@ -1243,10 +1716,10 @@ private slots:
         QVERIFY(QDir().mkpath(p.codexHome));
         const auto chosen = tools.dir.filePath("key α.pem");
         writeFile(chosen, "fixture");
-        p.frontend.transport = "tls-ipv4";
+        p.frontend.select("tls-ipv4");
         p.frontend.certificate = chosen;
         p.frontend.privateKey = chosen;
-        p.provider.transport = "unix";
+        p.provider.select("unix", true);
         ProfileEditor editor(p, {});
         editor.show();
         QComboBox* frontend = nullptr;
@@ -1317,7 +1790,7 @@ private slots:
                 }
             }
         }
-        QCOMPARE(selections, 13);
+        QCOMPARE(selections, 15);
         auto* check = editor.findChild<QPushButton*>();
         for (auto* button : editor.findChildren<QPushButton*>()) {
             if (button->text() == "Check installed transports") {
@@ -1344,6 +1817,8 @@ private slots:
         QCOMPARE(editor.profile().bridge.identityFile, chosen);
         QCOMPARE(editor.profile().appServer.identityFile, chosen);
         QCOMPARE(editor.profile().frontend.caCertificate, chosen);
+        QCOMPARE(editor.profile().bridgeConfig, chosen);
+        QCOMPARE(editor.profile().probeConfig, chosen);
         QCOMPARE(editor.profile().uiExecutable, tools.dir.filePath("codex-ui"));
         QCOMPARE(editor.profile().probeExecutable, tools.dir.filePath("probe"));
     }
@@ -1364,7 +1839,7 @@ private slots:
             }
         }
         for (auto* combo : editor.findChildren<QComboBox*>()) {
-            if (combo->findData("stdio") >= 0) {
+            if (combo->findData("stdio") >= 0 && combo->findData("rfcomm") < 0) {
                 provider = combo;
             }
         }
@@ -1422,8 +1897,9 @@ private slots:
                         const auto label = edit->accessibleName();
                         if (!label.isEmpty()) {
                             const bool expected =
-                                label == "Unix socket"      ? mode == "unix"
-                                : label == "WebSocket path" ? mode.contains("websocket") || mode.startsWith("wss")
+                                label == "Unix socket" ? mode == "unix"
+                                : label == "WebSocket path"
+                                    ? transport != provider && (mode.contains("websocket") || mode.startsWith("wss"))
                                 : label.startsWith("Bridge TLS") || label == "Client CA certificate" || label == "TLS server name (SNI)"
                                     ? secured
                                     : mode != "stdio" && mode != "unix";
@@ -1455,6 +1931,7 @@ private slots:
         QCOMPARE(editor.profile().appServer.ownership, p.appServer.ownership);
     }
     void closeDuringDiscoveryAndSupervision() {
+        QTest::failOnWarning(QRegularExpression("QProcess: Destroyed while process.*"));
         FixtureTools tools;
         auto p = Profile::create();
         p.codexHome = tools.dir.filePath("home");
@@ -1464,6 +1941,7 @@ private slots:
             editor.show();
             QTest::qWait(10);
         }
+        QTRY_VERIFY(QCoreApplication::instance()->findChildren<QProcess*>(Qt::FindDirectChildrenOnly).empty());
         qunsetenv("CODEXMANAGER_SLOW_HELP");
         QString error;
         const auto path = tools.dir.filePath("profiles.json");
@@ -1508,7 +1986,7 @@ private slots:
         auto b = Profile::create("Qualification Unix");
         a.codexHome = dir.filePath("home-a");
         b.codexHome = dir.filePath("home-b");
-        b.provider.transport = "unix";
+        b.provider.select("unix", true);
         for (auto* p : {&a, &b}) {
             p->bridgeExecutable = QStandardPaths::findExecutable("codex-bridge");
             p->appServerExecutable = QStandardPaths::findExecutable("codex");
@@ -1698,18 +2176,25 @@ private slots:
         QTimer::singleShot(50, [&] {
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (dialog) {
+                const auto closeEditor = qScopeGuard([dialog] {
+                    dialog->reject();
+                });
                 auto* editorTabs = dialog->findChild<QTabWidget*>();
                 if (editorTabs) {
                     for (int i = 0; i < editorTabs->count(); ++i) {
                         editorTabs->setCurrentIndex(i);
                         QApplication::processEvents();
+                        if (editorTabs->tabText(i) == "Local tools") {
+                            auto* area = qobject_cast<QScrollArea*>(editorTabs->currentWidget());
+                            QVERIFY(area);
+                            QCOMPARE(area->horizontalScrollBar()->maximum(), 0);
+                        }
                         if (!evidence.isEmpty()) {
                             QVERIFY(
                                 dialog->grab().save(evidence + "/editor-" + QString::number(i) + '-' + QString::number(width) + ".png"));
                         }
                     }
                 }
-                dialog->reject();
             }
         });
         auto add = std::find_if(buttons.cbegin(), buttons.cend(), [](QPushButton* b) {

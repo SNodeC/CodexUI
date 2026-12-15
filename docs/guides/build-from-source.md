@@ -96,4 +96,6 @@ For native execution, return to [First run](../../README.md#first-run); qualific
 
 ### Dependency version scope
 
+The native client links the SNode.C `net-stdio-stream` component. For private bridges, use a `codex-bridge` build that advertises `codex-bridge-stdio`. Saving or inspecting quoted child commands requires the SNode.C configuration round-trip fix from [079984496](https://github.com/SNodeC/snode.c/commit/0799844966b43480522912e338aae06737dc1003). The `codexui-stdio-file` test exercises a long command with spaces through the loaded library.
+
 The documented development build uses dependency default-branch source and records the resolved revisions. CodexUI requires AISuite 2.x and SNode.C 5.x. Use the same SNode.C installation for AISuite and CodexUI.

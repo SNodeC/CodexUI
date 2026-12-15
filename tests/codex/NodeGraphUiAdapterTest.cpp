@@ -42,6 +42,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -347,22 +348,38 @@ bool tokenUsageProjectionAggregatesAvailableThreads() {
     }
     auto read = graph.tryRead();
     std::int64_t best = std::numeric_limits<std::int64_t>::max();
-    for (int repeat = 0; repeat < 5; ++repeat) {
-      const auto start = std::chrono::steady_clock::now();
-      const auto projection = adapter.tokenUsage(read->find({NodeKind::Thread, "0"}), *read);
-      const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-          std::chrono::steady_clock::now() - start).count();
-      best = std::min(best, elapsed);
-      passed &= require(projection.overall.summary ==
-                            (count == 2000 ? "Overall tokens 200.0k | In 160.0k | Out 40.0k"
-                                           : "Overall tokens 1.0M | In 800.0k | Out 200.0k") &&
-                            projection.thread.summary == "Tokens 100 | In 80 | Out 20",
-                        "overall counts include all available threads exactly once");
+    // A preemption includes another task's runtime and evicts the larger graph
+    // from cache. Compare five uninterrupted projections after warm-up.
+    int samples = 0;
+    bool warm = false;
+    for (int attempt = 0; samples < 5 && attempt < 50; ++attempt) {
+        rusage before{}, after{};
+        getrusage(RUSAGE_THREAD, &before);
+        const auto start = std::chrono::steady_clock::now();
+        const auto projection = adapter.tokenUsage(read->find({NodeKind::Thread, "0"}), *read);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+        getrusage(RUSAGE_THREAD, &after);
+        const bool uninterrupted = before.ru_nivcsw == after.ru_nivcsw;
+        if (warm && uninterrupted) {
+            best = std::min(best, elapsed);
+            ++samples;
+        }
+        warm = uninterrupted;
+        passed &= require(projection.overall.summary == (count == 2000 ? "Overall tokens 200.0k | In 160.0k | Out 40.0k"
+                                                                       : "Overall tokens 1.0M | In 800.0k | Out 200.0k") &&
+                              projection.thread.summary == "Tokens 100 | In 80 | Out 20",
+                          "overall counts include all available threads exactly once");
     }
-    std::cout << "Token projection " << count << " threads: " << best << " us\n";
-    passed &= require(codexui::testing::timingLimit(best < 9000 && (!previous || best < previous * 7 + 200)),
+    if (samples == 5) {
+        std::cout << "Token projection " << count << " threads: " << best << " us\n";
+    }
+    passed &= require(codexui::testing::timingLimit(samples == 5 && best < 9000 && (!previous || best < previous * 7 + 200)),
                       "aggregate projection stays below 9ms at 10k threads with bounded linear growth");
-    previous = best;
+    if (samples == 5) {
+        previous = best;
+    } else {
+        std::cerr << "Inconclusive timing after scheduler preemption (" << samples << " of 5 samples)\n";
+    }
   }
   return passed;
 }
@@ -2828,7 +2845,12 @@ bool settingsDraftLifetimeFollowsSemanticIncarnations() {
     authorityRevision = write.revision() + 1;
     write.setField(connection, "providerAuthorityRevision",
                    authorityRevision);
-    write.setField(connection, "settings", nodegraph::Value::Object{{"socketPath", "/tmp/draft-server.sock"}});
+    write.setField(connection,
+                   "settings",
+                   nodegraph::Value::Object{{"selected", "unix"},
+                                            {"available",
+                                             nodegraph::Value::Array{nodegraph::Value::Object{
+                                                 {"key", "unix"}, {"label", "Local"}, {"path", "/tmp/draft-server.sock"}}}}});
     NodeState localState;
     localState.fields = {{"local", true}, {"creationCorrelation", "draft-a"}};
     local = write.upsert({NodeKind::Thread, "local-a"}, std::move(localState));
@@ -2846,6 +2868,36 @@ bool settingsDraftLifetimeFollowsSemanticIncarnations() {
   const auto ordinaryContext = adapter.turnSettings(ordinary);
   const auto draftContext = adapter.turnSettings({}, "creation:new-draft");
   bool passed = true;
+  const auto endpoint = [&](const char* key, nodegraph::Value::Object destination) {
+      destination["key"] = key;
+      destination["label"] = "New label";
+      {
+          auto write = graph.write();
+          write.setField(
+              write.upsert({NodeKind::Connection, "connection"}),
+              "settings",
+              nodegraph::Value::Object{{"selected", key},
+                                       {"available",
+                                        nodegraph::Value::Array{nodegraph::Value::Object{{"key", "ipv6"}, {"host", "::2"}, {"port", 49}},
+                                                                std::move(destination)}}});
+          static_cast<void>(write.finish());
+      }
+      return adapter.turnSettings(ordinary)->serverIdentity;
+  };
+  const auto localServer = endpoint("unix", {{"path", "/tmp/draft-server.sock"}});
+  passed &= require(localContext && localServer == localContext->serverIdentity && adapter.threads(ordinary)->serverIdentity == localServer,
+                    "renaming a transport and changing an unrelated address retain the draft destination");
+  passed &= require(localServer != endpoint("unix", {{"path", "/tmp/different.sock"}}),
+                    "a new Unix destination cannot read a different server's draft");
+  const auto ws = endpoint("wss-ipv4", {{"host", "localhost"}, {"port", 42}, {"webSocketPath", "/first"}, {"sni", "one"}});
+  passed &=
+      require(ws != endpoint("wss-ipv4", {{"host", "localhost"}, {"port", 42}, {"webSocketPath", "/second"}, {"sni", "one"}}) &&
+                  ws != endpoint("wss-ipv4", {{"host", "localhost"}, {"port", 42}, {"webSocketPath", "/first"}, {"sni", "two"}}) &&
+                  ws != endpoint("websocket-ipv4", {{"host", "localhost"}, {"port", 42}, {"webSocketPath", "/first"}, {"sni", "one"}}),
+              "protocol, upgrade endpoint and TLS server name distinguish destinations");
+  passed &= require(endpoint("stdio", {{"identity", "first"}}) != endpoint("stdio", {{"identity", "second"}}),
+                    "private bridge invocations isolate drafts");
+  static_cast<void>(endpoint("unix", {{"path", "/tmp/draft-server.sock"}}));
   passed &= require(localContext && localContext->identity == "creation:draft-a",
                     "local settings use their creation incarnation");
   passed &= require(promotedContext && promotedContext->identity == "thread-a",
@@ -2853,8 +2905,7 @@ bool settingsDraftLifetimeFollowsSemanticIncarnations() {
   passed &= require(ordinaryContext && ordinaryContext->identity == "thread-b",
                     "ordinary settings use canonical thread identity");
   passed &= require(
-      localContext && promotedContext && ordinaryContext && draftContext &&
-          localContext->serverIdentity == R"({"socketPath":"/tmp/draft-server.sock"})" &&
+      localContext && promotedContext && ordinaryContext && draftContext && !localContext->serverIdentity.empty() &&
           promotedContext->serverIdentity == localContext->serverIdentity &&
           ordinaryContext->serverIdentity == localContext->serverIdentity && draftContext->serverIdentity == localContext->serverIdentity &&
           localContext->providerAuthorityRevision == authorityRevision && promotedContext->providerAuthorityRevision == authorityRevision &&

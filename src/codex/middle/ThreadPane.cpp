@@ -15,14 +15,15 @@
 #include <QAccessible>
 #include <QAccessibleWidget>
 #include <QActionGroup>
+#include <QClipboard>
 #include <QCollator>
 #include <QComboBox>
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QItemSelectionModel>
@@ -194,6 +195,7 @@ public:
   std::size_t pending = 0;
   bool archived = false;
   bool draft = false;
+  bool hasServerId = false;
   bool awaitingPrompt = false;
   qint64 animationEpoch = 0;
   ui::ThreadRowKind kind = ui::ThreadRowKind::Thread;
@@ -796,6 +798,8 @@ QString itemDescription(const ThreadTreeItem& item) {
         }
         if (item.draft) {
             details.push_back(QStringLiteral("Draft thread"));
+        } else if (item.hasServerId) {
+            details.push_back(QStringLiteral("Thread ID: %1").arg(text(item.id)));
         }
         if (item.awaitingPrompt) {
             details.push_back(QStringLiteral("Waiting for prompt to enter conversation"));
@@ -1888,11 +1892,7 @@ QAbstractScrollArea* ThreadPane::scrollArea() const {
 }
 
 QString ThreadPane::settingsKey() const {
-  return QStringLiteral("threads/") +
-         QString::fromLatin1(
-             QCryptographicHash::hash(QByteArray::fromStdString(serverIdentity),
-                                      QCryptographicHash::Sha256)
-                 .toHex());
+    return QStringLiteral("threads/") + QString::fromStdString(serverIdentity);
 }
 
 void ThreadPane::changeBrowser() {
@@ -2208,6 +2208,7 @@ bool ThreadPane::applyItemPresentation(
     changed = true;
   };
   assign(item->id, row.id);
+  assign(item->hasServerId, row.hasServerId);
   assign(item->target, row.target);
   assign(item->title, row.title);
   assign(item->cwd, row.cwd);
@@ -2773,98 +2774,91 @@ std::optional<ThreadPane::VisibleThread> ThreadPane::visiblySelectedThread() con
     return result;
 }
 
-bool ThreadPane::retainsTarget(
-    const nodegraph::NodeRef &target) const noexcept {
-  if (!target)
-    return false;
-  if (contextTarget == target)
-    return true;
-  return std::ranges::any_of(rows, [&target](const auto &entry) {
-    return entry.second && entry.second->target == target;
-  });
+bool ThreadPane::retainsTarget(const nodegraph::NodeRef& target) const noexcept {
+    return target && (contextTarget == target || std::ranges::any_of(rows, [&target](const auto& entry) {
+                          return entry.second && entry.second->target == target;
+                      }));
 }
 
-void ThreadPane::updateContextRow(const std::string &presentationKey) {
-  const auto found = rows.find(presentationKey);
-  if (found == rows.end())
-    return;
-  tree->updateRow(tree->indexFromItem(found->second));
-}
-
-void ThreadPane::showContextMenu(const QPoint &position) {
-  auto *item = tree->threadItem(tree->itemAt(position));
-  if (!item || item->kind == ui::ThreadRowKind::Page)
-    return;
-  if (contextMenu)
-    contextMenu->close();
-  contextPresentationKey = item->presentationKey;
-  contextTarget = item->target;
-  contextArchived = item->archived;
-  auto *menu = new QMenu(tree);
-  contextMenu = menu;
-  updateContextRow(contextPresentationKey);
-  connect(menu, &QMenu::aboutToHide, this, [this, menu] {
-    if (contextMenu == menu) {
-      const std::string key = std::exchange(contextPresentationKey, {});
-      contextTarget.reset();
-      contextArchived = false;
-      contextMenu = nullptr;
-      updateContextRow(key);
+void ThreadPane::updateContextRow(const std::string& presentationKey) {
+    if (const auto found = rows.find(presentationKey); found != rows.end()) {
+        tree->updateRow(tree->indexFromItem(found->second));
     }
-    menu->deleteLater();
-  });
-  const nodegraph::NodeRef target = item->target;
-  if (item->kind != ui::ThreadRowKind::Thread) {
-    showGroupMenu(menu, item);
-    menu->popup(tree->viewport()->mapToGlobal(position));
-    return;
-  }
-  showGroupMenu(menu, item);
-  const auto addAction = [this, menu, target](QString label,
-                                              ThreadAction Actions::*member) {
-    return menu->addAction(std::move(label), this, [this, target, member] {
-      const ThreadAction &action = actions.*member;
-      if (action)
-        action(target);
-    });
-  };
-  QAction *reload = addAction(QStringLiteral("Reload"), &Actions::reload);
-  const bool subscriptionReady = canControl && item->subscriptionUnavailable.empty();
-  const bool waiting = item->subscriptionPhase == "waiting" || item->subscriptionPhase == "unsubscribing";
-  const bool unloaded = item->status.semantic == nodegraph::NodeStatus::NotLoaded;
-  for (const auto& entry : {std::pair{QStringLiteral("Resume"), &Actions::resume},
-                            {QStringLiteral("Resume with options…"), &Actions::resumeWithOptions},
-                            {QStringLiteral("Unsubscribe"), &Actions::unsubscribe},
-                            {QStringLiteral("Change developer instructions…"), &Actions::changeDeveloperInstructions}}) {
-      QAction* action = addAction(entry.first, entry.second);
-      const bool resume = entry.second == &Actions::resume;
-      const bool options = entry.second == &Actions::resumeWithOptions;
-      const bool unsubscribe = entry.second == &Actions::unsubscribe;
-      action->setEnabled(subscriptionReady && item->subscriptionPhase != "resuming" &&
-                         (unsubscribe ? (waiting || (!unloaded && item->subscriptionPhase.empty()))
-                                      : !waiting && (options  ? unloaded
-                                                     : resume ? (unloaded || item->subscriptionPhase == "paused")
-                                                              : !unloaded)));
-      action->setToolTip(unsubscribe && waiting ? QStringLiteral("Cancel the pending resume and keep this thread unsubscribed.")
-                                                : text(item->subscriptionUnavailable));
-  }
-  addAction(QStringLiteral("Timing details"), &Actions::timing);
-  QAction* workspace = addAction(QStringLiteral("Change workspace…"), &Actions::changeWorkspace);
-  workspace->setEnabled(canControl && target && item->workspaceChangeUnavailable.empty());
-  workspace->setToolTip(target ? text(item->workspaceChangeUnavailable) : QStringLiteral("An existing thread is required."));
-  QAction *rename = addAction(QStringLiteral("Rename"), &Actions::rename);
-  QAction *fork = addAction(QStringLiteral("Quick fork"), &Actions::fork);
-  QAction *forkWithOptions = addAction(QStringLiteral("Fork with options…"),
-                                       &Actions::forkWithOptions);
-  QAction *archive = addAction(item->archived ? QStringLiteral("Unarchive")
-                                              : QStringLiteral("Archive"),
-                               &Actions::toggleArchive);
-  menu->addSeparator();
-  QAction *remove = addAction(QStringLiteral("Delete"), &Actions::remove);
-  reload->setEnabled(providerReady);
-  for (QAction *action : {rename, fork, forkWithOptions, archive, remove})
-    action->setEnabled(canControl);
-  menu->popup(tree->viewport()->mapToGlobal(position));
+}
+
+void ThreadPane::showContextMenu(const QPoint& position) {
+    auto* item = tree->threadItem(tree->itemAt(position));
+    if (item && item->kind != ui::ThreadRowKind::Page) {
+        if (contextMenu) {
+            contextMenu->close();
+        }
+        contextPresentationKey = item->presentationKey;
+        contextTarget = item->target;
+        contextArchived = item->archived;
+        auto* menu = new QMenu(tree);
+        contextMenu = menu;
+        updateContextRow(contextPresentationKey);
+        connect(menu, &QMenu::aboutToHide, this, [this, menu] {
+            if (contextMenu == menu) {
+                const std::string key = std::exchange(contextPresentationKey, {});
+                contextTarget.reset();
+                contextMenu = nullptr;
+                updateContextRow(key);
+            }
+            menu->deleteLater();
+        });
+        showGroupMenu(menu, item);
+        if (item->kind == ui::ThreadRowKind::Thread) {
+            const auto target = item->target;
+            const auto addAction = [this, menu, target](QString label, ThreadAction Actions::* member) {
+                return menu->addAction(std::move(label), this, [this, target, member] {
+                    if (const auto& action = actions.*member) {
+                        action(target);
+                    }
+                });
+            };
+            addAction(QStringLiteral("Reload"), &Actions::reload)->setEnabled(providerReady);
+            const bool subscriptionReady = canControl && item->subscriptionUnavailable.empty();
+            const bool waiting = item->subscriptionPhase == "waiting" || item->subscriptionPhase == "unsubscribing";
+            const bool unloaded = item->status.semantic == nodegraph::NodeStatus::NotLoaded;
+            for (const auto& entry : {std::pair{QStringLiteral("Resume"), &Actions::resume},
+                                      {QStringLiteral("Resume with options…"), &Actions::resumeWithOptions},
+                                      {QStringLiteral("Unsubscribe"), &Actions::unsubscribe},
+                                      {QStringLiteral("Change developer instructions…"), &Actions::changeDeveloperInstructions}}) {
+                QAction* action = addAction(entry.first, entry.second);
+                const bool resume = entry.second == &Actions::resume;
+                const bool options = entry.second == &Actions::resumeWithOptions;
+                const bool unsubscribe = entry.second == &Actions::unsubscribe;
+                action->setEnabled(subscriptionReady && item->subscriptionPhase != "resuming" &&
+                                   (unsubscribe ? (waiting || (!unloaded && item->subscriptionPhase.empty()))
+                                                : !waiting && (options  ? unloaded
+                                                               : resume ? (unloaded || item->subscriptionPhase == "paused")
+                                                                        : !unloaded)));
+                action->setToolTip(unsubscribe && waiting ? QStringLiteral("Cancel the pending resume and keep this thread unsubscribed.")
+                                                          : text(item->subscriptionUnavailable));
+            }
+            addAction(QStringLiteral("Timing details"), &Actions::timing);
+            if (item->hasServerId) {
+                const auto id = text(item->id);
+                menu->setToolTipsVisible(true);
+                auto* copy = menu->addAction(QStringLiteral("Copy thread ID"), this, [id] {
+                    QGuiApplication::clipboard()->setText(id);
+                });
+                copy->setToolTip(id);
+            }
+            QAction* workspace = addAction(QStringLiteral("Change workspace…"), &Actions::changeWorkspace);
+            workspace->setEnabled(canControl && target && item->workspaceChangeUnavailable.empty());
+            workspace->setToolTip(target ? text(item->workspaceChangeUnavailable) : QStringLiteral("An existing thread is required."));
+            addAction(QStringLiteral("Rename"), &Actions::rename)->setEnabled(canControl);
+            addAction(QStringLiteral("Quick fork"), &Actions::fork)->setEnabled(canControl);
+            addAction(QStringLiteral("Fork with options…"), &Actions::forkWithOptions)->setEnabled(canControl);
+            addAction(item->archived ? QStringLiteral("Unarchive") : QStringLiteral("Archive"), &Actions::toggleArchive)
+                ->setEnabled(canControl);
+            menu->addSeparator();
+            addAction(QStringLiteral("Delete"), &Actions::remove)->setEnabled(canControl);
+        }
+        menu->popup(tree->viewport()->mapToGlobal(position));
+    }
 }
 
 } // namespace codexui::codex::middle

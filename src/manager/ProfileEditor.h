@@ -13,10 +13,10 @@ namespace codexui::manager {
     class ProfileEditor final : public UiStyle::ScrollFormDialog {
     public:
         ProfileEditor(Profile profile, QVector<Profile> others, QWidget* parent = nullptr);
-        ~ProfileEditor() override;
         [[nodiscard]] Profile profile() const;
 
     private:
+        int revision_ = 0;
         Profile profile_;
         QVector<Profile> others_;
         QVector<std::function<void(Profile&)>> readers_;

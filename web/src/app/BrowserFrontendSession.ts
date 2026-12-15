@@ -144,7 +144,7 @@ export class BrowserFrontendSession {
     private readonly listeners = new Set<() => void>();
     private readonly protocolFrames: unknown[] = [];
     private readonly runtimeByThread = new Map<string, ThreadRuntimeState>();
-    private readonly resolvingRequests = new Set<PendingRequestPresentation>();
+    private readonly resolvingRequests = new Map<string, PendingRequestPresentation>();
     private readonly pendingUserOperations = new Map<string, object>();
     private readonly pendingAnimationTimers = new Map<number, ReturnType<typeof setTimeout>>();
     private readonly historicalHydrationQueue: string[] = [];
@@ -191,9 +191,6 @@ export class BrowserFrontendSession {
         this.createWebSocket = createWebSocket;
         this.normalizer = new ProtocolNormalizer(frame => {
             const scope = isObject(frame.scope) ? frame.scope : {};
-            const retiringRequest = stringMember(frame, "type") === "pending-request.removed"
-                && Object.hasOwn(scope, "requestId")
-                ? this.model.pendingRequestPresentations().get(JSON.stringify(scope.requestId)) : undefined;
             const historyReplaced = frame.kind === "result" && frame.ok === true
                 && (frame.action === "thread.revert" || (frame.action === "thread.turns.list"
                     && this.model.thread(stringMember(scope, "threadId"))?.raw.historyStale === true));
@@ -220,7 +217,7 @@ export class BrowserFrontendSession {
                 this.viewportState.retainCards(threadId, this.threadVisualKey(threadId), retained);
             }
             this.handlePresentationFrame(frame, application === "provider-reset",
-                application === "requests-reset" || application === "provider-reset", retiringRequest);
+                application === "requests-reset" || application === "provider-reset");
             if (threadId !== "" && stringMember(frame, "type") === "conversation.item.upsert")
                 this.queueActiveAgentChildren(threadId);
             this.schedulePublish();
@@ -889,13 +886,13 @@ export class BrowserFrontendSession {
         void this.performUserOperation("thread.delete", "thread.delete", {threadId}, "Delete thread", presentationKey);
     }
     isPendingResolving(request: PendingRequestPresentation): boolean {
-        return this.resolvingRequests.has(request);
+        return this.resolvingRequests.get(request.id) === request;
     }
     canResolvePending(request: PendingRequestPresentation): boolean {
         const connection = this.model.connection();
         return this.canSubmit() && request.generation === connection.generation
             && this.model.pendingRequestPresentations().get(request.id) === request
-            && !this.resolvingRequests.has(request);
+            && !this.isPendingResolving(request);
     }
     resolvePending(request: PendingRequestPresentation, submission: PendingRequestSubmission): boolean {
         if (!this.canResolvePending(request)) return false;
@@ -904,11 +901,11 @@ export class BrowserFrontendSession {
         let requestId: unknown;
         try { requestId = JSON.parse(request.id); }
         catch { this.setNotice("The pending request has an invalid identity."); return false; }
-        this.resolvingRequests.add(request);
+        this.resolvingRequests.set(request.id, request);
         const sent = this.sdk.sendRawJson({jsonrpc: "2.0", id: requestId,
             ...("error" in response ? {error: response.error} : {result: response.result})});
         if (!sent) {
-            this.resolvingRequests.delete(request);
+            this.resolvingRequests.delete(request.id);
             this.setNotice("The pending response could not be sent.");
             return false;
         }
@@ -1660,8 +1657,7 @@ export class BrowserFrontendSession {
         if (timer) clearTimeout(timer);
         this.pendingAnimationTimers.delete(submissionId);
     }
-    private handlePresentationFrame(frame: JsonObject, providerReset: boolean, requestsReset: boolean,
-        retiringRequest?: PendingRequestPresentation): void {
+    private handlePresentationFrame(frame: JsonObject, providerReset: boolean, requestsReset: boolean): void {
         if (frame.kind !== "event") return;
         const type = stringMember(frame, "type");
         const data = isObject(frame.data) ? frame.data : {};
@@ -1670,7 +1666,10 @@ export class BrowserFrontendSession {
             this.invalidateProviderWork();
             this.retireProviderPresentations();
         }
-        if (requestsReset) this.resolvingRequests.clear();
+        if (requestsReset && this.resolvingRequests.size > 0) {
+            this.resolvingRequests.clear();
+            this.setNotice("Connection changed. Delivery of the pending response is unknown.");
+        }
         if (type === "connection.lifecycle") {
             const state = stringMember(data, "state");
             if (state === "connecting") this.unsupportedCatalogs.clear();
@@ -1745,12 +1744,15 @@ export class BrowserFrontendSession {
             }
             if (this.selectedThreadId === threadId) this.selectedThreadId = "";
         } else if (type === "pending-request.removed") {
-            if (retiringRequest) this.resolvingRequests.delete(retiringRequest);
+            this.resolvingRequests.delete(JSON.stringify(member(frame.scope, "requestId")));
         } else if (type === "notice.added") {
             const notice = isObject(data.notice) ? data.notice : {};
             const message = stringMember(notice, "message") || stringMember(notice, "reason") || stringMember(notice, "detail");
             if (message !== "") this.setNotice(message, data.severity === "error");
         } else if (type === "system.diagnostic") {
+            if (data.source === "bridge" && data.code === "frontend-message-rejected" && member(data.details, "errorCode") === -32005) {
+                this.resolvingRequests.delete(JSON.stringify(member(data.details, "requestId")));
+            }
             const message = stringMember(data, "message");
             if (message !== "") this.setNotice(`Protocol diagnostic: ${message}`, false);
         }

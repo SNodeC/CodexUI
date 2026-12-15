@@ -5,6 +5,7 @@
 #include "manager/Profile.h"
 
 #include <QDeadlineTimer>
+#include <QLocalSocket>
 #include <QObject>
 #include <QProcess>
 #include <QQueue>
@@ -29,6 +30,9 @@ namespace codexui::manager {
         [[nodiscard]] const Profile& profile() const {
             return profile_;
         }
+        [[nodiscard]] QString instructions() const {
+            return plan_.instructions(profile_);
+        }
         [[nodiscard]] QString status() const {
             return status_;
         }
@@ -38,7 +42,7 @@ namespace codexui::manager {
         [[nodiscard]] QMap<QString, QString> components() const;
         [[nodiscard]] bool busy() const;
         [[nodiscard]] bool ready() const {
-            return ready_ && observer_;
+            return ready_ && (profile_.privateBridge() || observer_);
         }
         [[nodiscard]] bool hasOwnedProcesses() const;
         enum class AccountState { Unknown, SignedOut, SignedIn, Rejected, NotRequired };
@@ -91,12 +95,13 @@ namespace codexui::manager {
         void deleteTarget(int index);
         void finishDeletion(const QString& error);
         std::optional<DeletionPlan> deletion_;
-        void launch(const Component& component, std::function<void(int, QString)> done);
+        void launch(const Component& component, std::function<void(int, QString)> done, bool childChecked = false);
         void finishOperation(int code);
         void ensureComponent(int index);
         void ensureUi();
-        void beginProbe();
-        void readProbe();
+        void uiRunning();
+        void monitor();
+        void readMonitor();
         void updateReadiness();
         void setStatus(QString text);
         void log(QString text);
@@ -107,6 +112,7 @@ namespace codexui::manager {
         void accountRequest(const QString& method, const QJsonObject& parameters = {});
         void accountMessage(const QJsonObject& message);
         void beginAuthentication(QJsonObject parameters);
+        void sendAuthentication();
         void finishAuthentication(const QString& message);
         void forgetAccount();
         enum class LoginPhase { Claiming, Starting, Waiting, Cancelling, SigningOut };
@@ -122,7 +128,7 @@ namespace codexui::manager {
             QDeadlineTimer deadline{30000};
         };
         QMap<QString, AccountRequest> accountRequests_;
-        quint64 accountSequence_ = 0;
+        qint64 authority_ = 0;
         AccountState accountState_ = AccountState::Unknown;
         QString accountIdentity_;
         QString authenticationMessage_;
@@ -138,8 +144,9 @@ namespace codexui::manager {
         QProcess operation_;
         QByteArray operationOutput_;
         QTimer operationTimeout_;
+        QLocalSocket session_;
         QProcess probe_;
-        QByteArray probeOutput_;
+        QByteArray monitorOutput_;
         QTimer readinessTimeout_;
         QTimer refreshTimer_;
         bool starting_ = false;

@@ -90,8 +90,11 @@ namespace codexui::codex {
 
                 sockaddr_un address{};
                 address.sun_family = AF_UNIX;
-                if (path_.size() >= sizeof(address.sun_path))
+                if (path_.size() >= sizeof(address.sun_path)) {
+                    static_cast<void>(::close(listener_));
+                    listener_ = -1;
                     return;
+                }
                 std::memcpy(address.sun_path, path_.c_str(), path_.size() + 1U);
                 if (::bind(listener_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 || ::listen(listener_, 1) != 0) {
                     static_cast<void>(::close(listener_));
@@ -252,13 +255,8 @@ namespace codexui::codex {
                                {"params", std::move(parameters)}}}});
             }
 
-            bool setRole(std::string role, std::string controllerConnectionId) {
-                if (!send({{"kind", "bridge.connection"},
-                           {"event", "opened"},
-                           {"connectionId", "runtime-test"},
-                           {"role", std::move(role)},
-                           {"seq", nextSequence_++}}))
-                    return false;
+            bool setController(std::string controllerConnectionId) {
+                // A handover changes authority on the existing connection. Only registration sends "opened".
                 return send({{"kind", "bridge.controller"},
                              {"controllerConnectionId", std::move(controllerConnectionId)},
                              {"seq", nextSequence_++}});
@@ -2471,10 +2469,10 @@ namespace codexui::codex {
                 auto read = runtime.graph().tryRead();
                 expect(read && !read->find({NodeKind::Thread, "obsolete-query-thread"}), "obsolete query data never enters graph");
             }
-            expect(bridge.setRole("observer", "other-controller"), "observer role delivered");
+            expect(bridge.setController("other-controller"), "observer role delivered");
             action(RuntimeActionKind::CreateSection, {{"name", "forbidden"}});
             expect(!bridge.receiveAppServer(150ms), "observer organisation mutation never reaches wire");
-            expect(bridge.setRole("controller", "runtime-test"), "controller role restored");
+            expect(bridge.setController("runtime-test"), "controller role restored");
             action(RuntimeActionKind::LoadThreadGroup,
                    {{"method", "project/list"}, {"refresh", true}, {"parameters", nlohmann::json::object()}});
             request = bridge.receiveAppServer();
@@ -2547,6 +2545,9 @@ namespace codexui::codex {
                            response->at("result").value("decision", std::string{}) == "accept",
                        "approval action emits one typed response with the original id");
                 expect(!bridge.receiveAppServer(100ms), "approval response is never dual-sent");
+                expect(bridge.appServerNotification("serverRequest/resolved",
+                                                    {{"requestId", "approval-runtime"}, {"threadId", "runtime-thread"}}),
+                       "provider confirms the response");
                 expect(waitUntil([&] {
                            std::optional<NodeGraph::ReadAccess> read = runtime.graph().tryRead();
                            return read && !read->find({NodeKind::Interaction, ProtocolRequestId("approval-runtime").canonical()});
@@ -2573,6 +2574,25 @@ namespace codexui::codex {
                            response->at("result").at("answers").at("question-1").at("answers") == nlohmann::json::array({"yes"}),
                        "user-input response moves only newly authored answers to the wire");
                 expect(!bridge.receiveAppServer(100ms), "user-input response is never dual-sent");
+                expect(!interactionRetired(runtime.graph(), input), "local transport admission leaves the server outcome pending");
+                expect(bridge.send({{"kind", "bridge.diagnostic"},
+                                    {"code", "frontend-message-rejected"},
+                                    {"details", {{"errorCode", -32005}, {"requestId", "input-runtime"}}}}),
+                       "definitive upstream refusal reaches the SDK");
+                expect(waitUntil([&] {
+                           auto read = runtime.graph().tryRead();
+                           const auto state = read && read->find(input->id()) == input ? read->state(input) : nullptr;
+                           return state && state->status == NodeStatus::Failed && state->fields.contains("retainedResponsePayload");
+                       }),
+                       "refusal retains the authored answer on its original request");
+                expect(!bridge.receiveAppServer(100ms), "upstream refusal never automatically repeats an answer");
+                NodeAction retry{input, NodeActionKind::ResolveInteraction};
+                retry.payload = userInputSubmission("question-1", "yes");
+                expect(sendAction(runtime.channels(), std::move(retry)) && bridge.receiveAppServer() == response,
+                       "only explicit retry transmits the answer again");
+                expect(bridge.appServerNotification("serverRequest/resolved",
+                                                    {{"requestId", "input-runtime"}, {"threadId", "runtime-thread"}}),
+                       "the provider resolves the interaction");
                 expect(waitUntil([&] {
                            return interactionRetired(runtime.graph(), input);
                        }),
@@ -2624,6 +2644,8 @@ namespace codexui::codex {
             expect(response && response->value("id", std::string{}) == "invalid-input-runtime" &&
                        response->at("result").at("answers").at("required-question").at("answers") ==
                            nlohmann::json::array({"corrected answer"}) &&
+                       bridge.appServerNotification("serverRequest/resolved",
+                                                    {{"requestId", "invalid-input-runtime"}, {"threadId", "runtime-thread"}}) &&
                        waitUntil([&] {
                            return interactionRetired(runtime.graph(), interaction);
                        }),
@@ -2646,7 +2668,7 @@ namespace codexui::codex {
                 return role != state->fields.end() && role->second.asString() && *role->second.asString() == expected;
             };
 
-            expect(bridge.setRole("observer", "another-connection") && waitUntil([&] {
+            expect(bridge.setController("another-connection") && waitUntil([&] {
                        return graphRoleIs("observer");
                    }),
                    "runtime enters observer role before receiving a reverse request");
@@ -2663,7 +2685,7 @@ namespace codexui::codex {
                 findNode(runtime.graph(), {NodeKind::Interaction, ProtocolRequestId("observer-input").canonical()});
             expect(static_cast<bool>(observerInput), "observer-delivered request has one stable interaction");
 
-            expect(bridge.setRole("controller", "runtime-test") && waitUntil([&] {
+            expect(bridge.setController("runtime-test") && waitUntil([&] {
                        return graphRoleIs("controller");
                    }),
                    "the same connection can subsequently claim controller");
@@ -2688,7 +2710,7 @@ namespace codexui::codex {
                    "second reverse request arrives while controlled");
             const NodeRef lostControl =
                 findNode(runtime.graph(), {NodeKind::Interaction, ProtocolRequestId("lost-control-input").canonical()});
-            expect(bridge.setRole("observer", "another-connection") && waitUntil([&] {
+            expect(bridge.setController("another-connection") && waitUntil([&] {
                        return graphRoleIs("observer");
                    }),
                    "controller loss is visible before queued action consumption");
@@ -2720,7 +2742,7 @@ namespace codexui::codex {
                 expect(sendAction(runtime.channels(), std::move(rename)), "observer thread mutation enters the typed mailbox");
                 expect(!bridge.receiveAppServer(200ms), "worker current-role validation blocks provider mutations");
             }
-            expect(bridge.setRole("controller", "runtime-test") && waitUntil([&] {
+            expect(bridge.setController("runtime-test") && waitUntil([&] {
                        return graphRoleIs("controller");
                    }),
                    "runtime restores controller for remaining coverage");
@@ -2731,6 +2753,8 @@ namespace codexui::codex {
                 const std::optional<nlohmann::json> wire = bridge.receiveAppServer();
                 expect(wire && wire->value("id", std::string{}) == "lost-control-input" &&
                            wire->at("result").at("answers").at("question").at("answers") == nlohmann::json::array({"preserved"}) &&
+                           bridge.appServerNotification("serverRequest/resolved",
+                                                        {{"requestId", "lost-control-input"}, {"threadId", "runtime-thread"}}) &&
                            waitUntil([&] {
                                return interactionRetired(runtime.graph(), lostControl);
                            }),
@@ -2847,6 +2871,18 @@ namespace codexui::codex {
                    "generation-change request reaches the current graph");
             const NodeRef generationInput =
                 findNode(runtime.graph(), {NodeKind::Interaction, ProtocolRequestId("generation-input").canonical()});
+            expect(bridge.send({{"kind", "bridge.diagnostic"},
+                                {"code", "controller-release-rejected"},
+                                {"message", "Please answer the pending app-server requests before handing over control."}}),
+                   "handover rejection reaches the runtime");
+            expect(waitUntil([&] {
+                       auto read = runtime.graph().tryRead();
+                       const auto notice = read ? read->find({NodeKind::Notice, "local-worker-notice"}) : NodeRef{};
+                       return notice &&
+                              exactStringFromValue(valueMember(*read->state(notice), "message")).find("answer") != std::string::npos &&
+                              generationInput && read->find(generationInput->id()) == generationInput;
+                   }),
+                   "the controller receives an actionable refusal and keeps the original interaction");
             expect(bridge.setProviderGeneration(2), "a new provider generation reaches the runtime");
             std::size_t refreshes = 0;
             while (refreshes != 9) {
@@ -2922,6 +2958,8 @@ namespace codexui::codex {
                 std::optional<nlohmann::json> response = bridge.receiveAppServer();
                 expect(response && response->value("id", std::string{}) == id, method + " response preserves the original JSON-RPC id");
                 expect(!bridge.receiveAppServer(100ms), method + " response is never dual-sent");
+                expect(bridge.appServerNotification("serverRequest/resolved", {{"requestId", id}, {"threadId", "runtime-thread"}}),
+                       method + " receives terminal evidence");
                 expect(waitUntil([&] {
                            return interactionRetired(runtime.graph(), interaction);
                        }),
@@ -3099,7 +3137,7 @@ namespace codexui::codex {
         }
 
         void endpointReconfigurationUsesTheSelectedAddress(UnixBridge& bridge, RunningRuntime& runtime) {
-            UnixBridge alternative("-alternative");
+            UnixBridge alternative("-alt");
             expect(alternative.valid(), "the alternative endpoint has its own listener");
             UnixBridge* previous = &bridge;
             for (UnixBridge* next : {&alternative, &bridge}) {

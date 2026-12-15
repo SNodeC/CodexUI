@@ -908,8 +908,9 @@ std::optional<ConversationView::NavigationScope> ConversationView::checkpointKin
                 result = NavigationScope::Steering;
             }
         }
-        if (!result || !scope.testFlag(*result)) {
-            result = opening && scope.testFlag(NavigationScope::Turns) ? std::optional{NavigationScope::Turns} : std::nullopt;
+        const auto included = scope ? scope : NavigationScope::All;
+        if (!result || !included.testFlag(*result)) {
+            result = opening && included.testFlag(NavigationScope::Turns) ? std::optional{NavigationScope::Turns} : std::nullopt;
         }
     }
     return result;
@@ -953,7 +954,7 @@ std::vector<ConversationView::CheckpointDestination> ConversationView::checkpoin
 
 std::string ConversationView::navigationTarget(int direction, NavigationScopes scope) const {
     std::string result;
-    if (scope && !structuralStagingActive() && loadingThreadId_.empty()) {
+    if (!structuralStagingActive() && loadingThreadId_.empty()) {
         const Anchor anchor = captureAnchor();
         const auto member = modelSectionRow(anchor.stableKey);
         if (member) {

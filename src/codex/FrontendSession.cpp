@@ -8,6 +8,7 @@
 #include "codex/nodegraph/Value.h"
 
 #include <QElapsedTimer>
+#include <QIODevice>
 #include <QPointer>
 #include <QSocketNotifier>
 #include <QTimer>
@@ -49,7 +50,7 @@ FrontendSession::FrontendSession(Configuration &configuration)
                      if (!stopping &&
                          (channels.workerToQtSizeApprox() != 0 ||
                           channels.rescanPending() ||
-                          workerFinished.load(std::memory_order_acquire)))
+                          workerResult.load(std::memory_order_acquire)))
                        drainWorkerMessages();
                    });
   workerWakeRecoveryTimer->start();
@@ -58,49 +59,40 @@ FrontendSession::FrontendSession(Configuration &configuration)
 FrontendSession::~FrontendSession() { shutdown(); }
 
 void FrontendSession::start(bool connectBridge) {
-  if (started || stopping)
-    return;
-  started = true;
-  clientThread = std::thread([this, connectBridge] {
-    static_cast<void>(
-        runClientRuntime(configuration, graph, channels, connectBridge));
-    workerFinished.store(true, std::memory_order_release);
-  });
+    if (!started && !stopping) {
+        started = true;
+        clientThread = std::thread([this, connectBridge] {
+            workerResult.store(runClientRuntime(configuration, graph, channels, connectBridge), std::memory_order_release);
+        });
+    }
 }
 
 void FrontendSession::wait() {
-  if (clientThread.joinable())
-    clientThread.join();
+    if (clientThread.joinable()) {
+        clientThread.join();
+    }
 }
 
-void FrontendSession::shutdown() {
-  if (stopping)
-    return;
-  stopping = true;
-
-  if (workerNotifier)
-    workerNotifier->setEnabled(false);
-  if (workerWakeRecoveryTimer)
-    workerWakeRecoveryTimer->stop();
-
-  if (started && !workerFinished.load(std::memory_order_acquire)) {
-    nodegraph::ShutdownRequest request;
-    while (!workerFinished.load(std::memory_order_acquire)) {
-      const nodegraph::ChannelSendStatus status =
-          channels.sendShutdown(request);
-      if (nodegraph::deliveryGuaranteed(status))
-        break;
-      // The bounded queue preserves FIFO ordering. The worker is its sole
-      // consumer, so yielding until it admits shutdown cannot duplicate or
-      // silently discard any already-admitted user action.
-      std::this_thread::yield();
+int FrontendSession::shutdown() {
+    if (!stopping) {
+        stopping = true;
+        if (workerNotifier) {
+            workerNotifier->setEnabled(false);
+        }
+        if (workerWakeRecoveryTimer) {
+            workerWakeRecoveryTimer->stop();
+        }
+        // The worker is the sole consumer. Retry until FIFO admission or worker exit.
+        nodegraph::ShutdownRequest request;
+        while (started && !workerResult.load(std::memory_order_acquire) && !nodegraph::deliveryGuaranteed(channels.sendShutdown(request))) {
+            std::this_thread::yield();
+        }
+        wait();
+        workerNotifier.reset();
+        workerWakeRecoveryTimer.reset();
+        channels.close();
     }
-  }
-
-  wait();
-  workerNotifier.reset();
-  workerWakeRecoveryTimer.reset();
-  channels.close();
+    return workerResult.load(std::memory_order_acquire).value_or(0);
 }
 
 FrontendSession::Filesystem FrontendSession::filesystemAccess() {
@@ -152,12 +144,12 @@ bool FrontendSession::deliverFilesystem() {
             for (auto it = filesystemRequests.begin(); it != filesystemRequests.end();) {
                 const auto result = read->find({nodegraph::NodeKind::Catalog, it->first});
                 nlohmann::json fields = result ? jsonFromValue(nodegraph::Value(read->state(result)->fields)) : nlohmann::json::object();
-                if (it->second.first != authority || workerFinished.load(std::memory_order_acquire)) {
+                if (it->second.first != authority || workerResult.load(std::memory_order_acquire)) {
                     fields = {{"error", "App-server changed; select the file again."}};
                 }
                 if (!fields.empty() && !fields.value("pending", false)) {
                     nodegraph::RuntimeAction release{nodegraph::RuntimeActionKind::Filesystem, {}, it->first, {}, {}};
-                    if (workerFinished.load(std::memory_order_acquire) || nodegraph::messageAdmitted(channels.sendRuntimeAction(release))) {
+                    if (workerResult.load(std::memory_order_acquire) || nodegraph::messageAdmitted(channels.sendRuntimeAction(release))) {
                         ready.emplace_back(std::move(it->second.second), std::move(fields));
                         it = filesystemRequests.erase(it);
                     } else {
@@ -180,6 +172,80 @@ void FrontendSession::setRuntimeStoppedHandler(RuntimeStoppedHandler handler) {
   runtimeStoppedHandler = std::move(handler);
 }
 
+void FrontendSession::manage(QIODevice* socket) {
+    if (manager && manager->isOpen()) {
+        socket->close();
+    } else {
+        manager = socket;
+        QObject::connect(socket, &QObject::destroyed, workerNotifier.get(), [this, socket] {
+            if (manager == socket) {
+                manager = nullptr;
+            }
+        });
+        managerState.clear();
+        const auto receive = [this, socket] {
+            while (socket->canReadLine() && socket->isOpen()) {
+                const auto request = nlohmann::json::parse(socket->readLine().toStdString(), nullptr, false);
+                nodegraph::RuntimeAction action{nodegraph::RuntimeActionKind::Account, {}, {}, {}, {}};
+                if (request.is_object()) {
+                    action.payload = objectFromJson(request);
+                }
+                if (action.payload.empty() || !nodegraph::messageAdmitted(sendRuntimeAction(action))) {
+                    socket->close();
+                }
+            }
+            if (socket->bytesAvailable() >= 65536) {
+                socket->close();
+            }
+        };
+        QObject::connect(socket, &QIODevice::readyRead, workerNotifier.get(), receive);
+        reportReadiness();
+        receive();
+    }
+}
+
+void FrontendSession::sendManagerLine(const std::string& line) {
+    if (manager && manager->isOpen()) {
+        if (line.empty() || manager->bytesToWrite() + line.size() > 1048576 ||
+            manager->write(line.data(), line.size()) != static_cast<qint64>(line.size())) {
+            manager->close();
+        }
+    }
+}
+
+void FrontendSession::reportReadiness() {
+    if (manager && manager->isOpen()) {
+        auto read = graph.tryRead();
+        if (!read) {
+            scheduleWorkerMessageDrain();
+        } else if (const auto ref = read->find({nodegraph::NodeKind::Connection, "connection"})) {
+            const auto& state = *read->state(ref);
+            const auto* settings = nodegraph::valueMember(state, "settings");
+            const auto selected = nodegraph::exactStringFromValue(settings ? settings->find("selected") : nullptr);
+            if (selected == "stdio") {
+                const auto field = [&](const char* key) {
+                    return nodegraph::exactStringFromValue(nodegraph::valueMember(state, key));
+                };
+                auto provider = field("providerState");
+                const nlohmann::json status{
+                    {"kind", "bridge.provider"},
+                    {"state", provider.empty() ? field("transportState") : provider},
+                    {"controller", field("role") == "controller"},
+                    {"authority",
+                     nodegraph::unsignedIntegerFromValue(nodegraph::valueMember(state, "providerAuthorityRevision")).value_or(0)}};
+                read.reset();
+                const auto line = status.dump() + '\n';
+                if (line != managerState) {
+                    managerState = line;
+                    sendManagerLine(line);
+                }
+            } else if (!selected.empty()) {
+                manager->close();
+            }
+        }
+    }
+}
+
 void FrontendSession::setGraphChangedHandler(GraphChangedHandler handler) {
   graphChangedHandler = std::move(handler);
 }
@@ -198,40 +264,41 @@ bool FrontendSession::graphDeliveryQuiescent() const noexcept {
          !channels.rescanPending() && !rescanRetirementPending;
 }
 
-nodegraph::ChannelSendStatus
-FrontendSession::sendNodeAction(nodegraph::NodeAction &action) {
-  if (stopping || (started && workerFinished.load(std::memory_order_acquire)))
-    return nodegraph::ChannelSendStatus::QueueFull;
-  const bool assignedCorrelation = action.correlation.empty();
-  if (assignedCorrelation)
-    action.correlation =
-        "ui-action-" + std::to_string(nextUiActionCorrelation++);
-  const nodegraph::ChannelSendStatus status = channels.sendNodeAction(action);
-  if (status == nodegraph::ChannelSendStatus::QueueFull) {
-    if (assignedCorrelation)
-      action.correlation.clear();
-    if (action.kind == nodegraph::NodeActionKind::PromptMaterialized) {
-      queueNodeAcknowledgement(std::move(action));
-      scheduleWorkerMessageDrain();
-      return nodegraph::ChannelSendStatus::Accepted;
+nodegraph::ChannelSendStatus FrontendSession::sendNodeAction(nodegraph::NodeAction& action) {
+    auto status = nodegraph::ChannelSendStatus::QueueFull;
+    if (!stopping && !workerResult.load(std::memory_order_acquire)) {
+        const bool assignedCorrelation = action.correlation.empty();
+        if (assignedCorrelation) {
+            action.correlation = "ui-action-" + std::to_string(nextUiActionCorrelation++);
+        }
+        status = channels.sendNodeAction(action);
+        if (status == nodegraph::ChannelSendStatus::QueueFull) {
+            if (assignedCorrelation) {
+                action.correlation.clear();
+            }
+            if (action.kind == nodegraph::NodeActionKind::PromptMaterialized) {
+                queueNodeAcknowledgement(std::move(action));
+                scheduleWorkerMessageDrain();
+                status = nodegraph::ChannelSendStatus::Accepted;
+            }
+        }
     }
-  }
-  return status;
+    return status;
 }
 
-nodegraph::ChannelSendStatus
-FrontendSession::sendRuntimeAction(nodegraph::RuntimeAction &action) {
-  if (stopping || (started && workerFinished.load(std::memory_order_acquire)))
-    return nodegraph::ChannelSendStatus::QueueFull;
-  const bool assignedCorrelation = action.correlation.empty();
-  if (assignedCorrelation)
-    action.correlation =
-        "ui-action-" + std::to_string(nextUiActionCorrelation++);
-  const nodegraph::ChannelSendStatus status =
-      channels.sendRuntimeAction(action);
-  if (status == nodegraph::ChannelSendStatus::QueueFull && assignedCorrelation)
-    action.correlation.clear();
-  return status;
+nodegraph::ChannelSendStatus FrontendSession::sendRuntimeAction(nodegraph::RuntimeAction& action) {
+    auto status = nodegraph::ChannelSendStatus::QueueFull;
+    if (!stopping && !workerResult.load(std::memory_order_acquire)) {
+        const bool assignedCorrelation = action.correlation.empty();
+        if (assignedCorrelation) {
+            action.correlation = "ui-action-" + std::to_string(nextUiActionCorrelation++);
+        }
+        status = channels.sendRuntimeAction(action);
+        if (status == nodegraph::ChannelSendStatus::QueueFull && assignedCorrelation) {
+            action.correlation.clear();
+        }
+    }
+    return status;
 }
 
 void FrontendSession::acknowledgeInspection(const nodegraph::NodeRef& completedTurn) {
@@ -308,6 +375,8 @@ void FrontendSession::drainWorkerMessages() {
               } catch (...) {
               }
             }
+          } else if constexpr (std::is_same_v<Message, nodegraph::AccountEvent>) {
+              sendManagerLine(payload.line);
           } else {
             notifyRuntimeStopped();
           }
@@ -321,11 +390,13 @@ void FrontendSession::drainWorkerMessages() {
   // notifications. Keep retired nodes graph-readable until that entire older
   // backlog has passed Qt; queued NodeRefs alone pin lifetime but do not keep
   // ReadAccess membership after releaseRetired().
+  reportReadiness();
   const bool workerBacklogDrained = graphDeliveryQuiescent();
   if (workerBacklogDrained && !rescanRetirementPending)
     flushNodeAcknowledgements();
-  if (workerFinished.load(std::memory_order_acquire))
+  if (workerResult.load(std::memory_order_acquire)) {
     notifyRuntimeStopped();
+  }
   if (!workerBacklogDrained || rescanRetirementPending ||
       !pendingNodeAcknowledgements.empty())
     scheduleWorkerMessageDrain();

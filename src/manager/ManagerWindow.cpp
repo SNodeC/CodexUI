@@ -3,7 +3,6 @@
 
 #include "codex/ui/UiStyle.h"
 #include "manager/DeletionPlan.h"
-#include "manager/LaunchPlan.h"
 #include "manager/ManagerController.h"
 #include "manager/Profile.h"
 #include "manager/ProfileEditor.h"
@@ -142,7 +141,7 @@ namespace codexui::manager {
                 auto* description =
                     UiStyle::makeLabel(p.description.isEmpty() ? "An independent Codex environment" : p.description, "meta", this);
                 layout->addWidget(description);
-                auto* where = UiStyle::makeLabel(p.bridge.label() + "  ·  " + transportLabel(p.frontend.transport), "meta", this);
+                auto* where = UiStyle::makeLabel(p.bridge.label() + "  ·  " + transportLabel(p.frontend.instance()), "meta", this);
                 layout->addWidget(where);
                 auto* footer = new QHBoxLayout;
                 open_ = button("Start && open", this, [runtime] {
@@ -662,20 +661,22 @@ namespace codexui::manager {
         auto* r = runtime(id);
         if (r) {
             selected_ = id;
-            detailTitle_->setText(r->profile().name);
-            topology_->setText("CodexUI · this machine  →  Bridge · " + r->profile().bridge.label() + "  →  App-server · " +
-                               (r->profile().provider.transport == "stdio" ? r->profile().bridge.label() : r->profile().appServer.label()));
             const auto& p = r->profile();
+            detailTitle_->setText(p.name);
+            topology_->setText("CodexUI · this machine  →  Bridge · " + p.bridge.label() + "  →  App-server · " +
+                               p.appServerHost().label());
             technicalDetails_->setText("CODEX_HOME (app-server host): " + p.codexHome + "\nFrontend socket/host: " +
-                                       (p.frontend.transport == "unix" ? p.frontend.socketPath : p.frontend.host) +
+                                       (p.privateBridge()                ? "stdio"
+                                        : p.frontend.transport == "unix" ? p.frontend.socketPath
+                                                                         : p.frontend.host) +
                                        "\nUI activation socket: " + p.runtimeSocket());
             configuration_->setPlainText("PROFILE\n" + p.name + "\n" + p.description + "\n\nCODEX_HOME\n" + p.codexHome + "\n\nBRIDGE\n" +
-                                         ownershipLabel(p.bridge.ownership) + " · " + p.bridge.label() + "\n" +
-                                         transportLabel(p.frontend.transport) + "\n\nAPP-SERVER\n" + transportLabel(p.provider.transport) +
-                                         "\n" +
+                                         (p.privateBridge() ? "Owned by CodexUI" : ownershipLabel(p.bridge.ownership)) + " · " +
+                                         p.bridge.label() + "\n" + transportLabel(p.frontend.instance()) + "\n\nAPP-SERVER\n" +
+                                         transportLabel(p.provider.instance()) + "\n" +
                                          (p.provider.transport == "stdio" ? "Owned by bridge" : ownershipLabel(p.appServer.ownership)) +
                                          "\n\nUse Configure to edit this profile. Paths belong to the component's host.");
-            instructions_->setPlainText(LaunchPlan::forProfile(p).instructions(p));
+            instructions_->setPlainText(r->instructions());
             logs_->setPlainText(r->logs());
             pages_->setCurrentIndex(1);
             updateProfile(id);
@@ -698,8 +699,7 @@ namespace codexui::manager {
             layout->setContentsMargins(24, 24, 24, 24);
             layout->setSpacing(14);
             const auto& p = r->profile();
-            const auto& host = p.provider.transport == "stdio" ? p.bridge : p.appServer;
-            layout->addWidget(UiStyle::makeLabel("Credentials belong to the app-server on " + host.label(), "meta", &dialog));
+            layout->addWidget(UiStyle::makeLabel("Credentials belong to the app-server on " + p.appServerHost().label(), "meta", &dialog));
             auto* home = new QLineEdit(p.codexHome, &dialog);
             home->setReadOnly(true);
             home->setAccessibleName("App-server CODEX_HOME");
@@ -715,8 +715,8 @@ namespace codexui::manager {
             method->setAccessibleName("Sign-in method");
             method->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             method->setObjectName("authenticationMethod");
-            method->addItem("ChatGPT · device code (local or remote)", "chatgptDeviceCode");
-            method->addItem("ChatGPT · browser callback on app-server host", "chatgpt");
+            method->addItem("ChatGPT · device code", "chatgptDeviceCode");
+            method->addItem("ChatGPT · browser", "chatgpt");
             method->addItem("OpenAI API key", "apiKey");
             layout->addWidget(method);
             auto* explanation = UiStyle::makeLabel({}, "meta", &dialog);
@@ -770,7 +770,7 @@ namespace codexui::manager {
             });
             actions->addWidget(logout, 1, 1);
             layout->addLayout(actions);
-            auto* connection = button("Start / connect backend", &dialog, [r] {
+            auto* connection = button(p.privateBridge() ? "Open CodexUI" : "Start / connect backend", &dialog, [r] {
                 r->start(false);
             });
             layout->addWidget(connection);
@@ -785,11 +785,14 @@ namespace codexui::manager {
             outer->addWidget(close);
             const auto render = [=] {
                 account->setText(r->accountStatus());
-                state->setText(r->status() + "\n" +
-                               (r->ready() && !r->authenticationAvailable() && !r->authenticating()
-                                    ? "In CodexUI, choose Release control before signing in here. Afterwards, choose Claim control to "
-                                      "continue. You can also close its window."
-                                    : r->authenticationMessage()));
+                state->setText(
+                    r->status() + "\n" +
+                    (r->ready() && !r->authenticationAvailable() && !r->authenticating()
+                         ? p.privateBridge()
+                               ? "Choose Claim control in this profile’s CodexUI before signing in."
+                               : "In CodexUI, choose Release control before signing in here. Afterwards, choose Claim control to "
+                                 "continue. You can also close its window."
+                         : r->authenticationMessage()));
                 const bool api = method->currentData().toString() == "apiKey";
                 const bool callback = method->currentData().toString() == "chatgpt";
                 explanation->setText(
@@ -797,7 +800,7 @@ namespace codexui::manager {
                     : callback ? "The browser callback must reach the app-server's localhost. For a remote server, open this URL there or "
                                  "use device-code login."
                     : !r->loginCode().isEmpty() ? "Open the verification page, then enter the code shown below."
-                                                : "Choose a sign-in method to continue.");
+                                                : "Device codes work with local and remote app-servers.");
                 key->setVisible(api);
                 method->setEnabled(r->authenticationAvailable());
                 key->setEnabled(r->authenticationAvailable());
@@ -836,13 +839,13 @@ namespace codexui::manager {
             ProfileEditor editor(r ? r->profile() : Profile::create(), manager_.profiles(), this);
             if (editor.exec() == QDialog::Accepted) {
                 const auto p = editor.profile();
-                const auto error =
-                    manager_.request("save", {{"configuration", p.toJson()}, {"revision", revision}}).value("error").toString();
-                if (error.isEmpty()) {
-                    showProfile(p.id);
-                } else {
-                    QMessageBox::warning(this, "Cannot save profiles", error);
-                }
+                manager_.save(p, revision, [this, id = p.id](const QJsonObject& result) {
+                    if (result.isEmpty()) {
+                        showProfile(id);
+                    } else {
+                        QMessageBox::warning(this, "Cannot save profiles", result.value("error").toString());
+                    }
+                });
             }
         }
     }
@@ -964,12 +967,7 @@ namespace codexui::manager {
             QString error;
             const auto imported = ProfileStore(path).load(&error);
             if (error.isEmpty()) {
-                QJsonArray profiles;
-                for (const auto& profile : imported) {
-                    profiles.append(profile.toJson());
-                }
-                error =
-                    manager_.request("import", {{"version", 1}, {"profiles", profiles}, {"revision", revision}}).value("error").toString();
+                error = manager_.importProfiles(imported, revision);
             }
             if (!error.isEmpty()) {
                 QMessageBox::warning(this, "Import failed", error);

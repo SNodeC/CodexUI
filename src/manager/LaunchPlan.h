@@ -23,16 +23,19 @@ namespace codexui::manager {
         Host host;
         QString unit;
         Command command;
+        QString homeLock{};
+        [[nodiscard]] Command launchCommand() const;
         [[nodiscard]] Command configurationCheck() const;
         [[nodiscard]] bool acceptsConfiguration(int code, const QString& output) const;
     };
     struct LaunchPlan {
         QVector<Component> backends;
-        Component ui;
+        Component ui, child;
         Command probe;
         [[nodiscard]] static LaunchPlan forProfile(const Profile& profile);
         [[nodiscard]] QString instructions(const Profile& profile) const;
     };
+    [[nodiscard]] QString frontendInstance(const QString& prefix, const QString& transport);
     [[nodiscard]] Command onHost(const Host& host, Command command);
     [[nodiscard]] Command serviceCommand(const Component& component, const QString& action);
     [[nodiscard]] Command serviceStart(const Component& component);

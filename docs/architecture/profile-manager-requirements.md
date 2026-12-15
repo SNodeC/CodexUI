@@ -27,7 +27,7 @@ Profile Manager
 
 ## Profile configuration
 
-Persist one authoritative profile configuration covering the following settings.
+Persist one authoritative profile configuration covering the following settings. Version 2 uses the canonical bridge, app-server and applicable controller definitions for the deployment. Supervision, SSH, TLS materials, display preferences and any additional browser listener belong to Manager. Keep the version 1 store separate and untouched.
 
 | Area | Required information |
 | --- | --- |
@@ -56,7 +56,7 @@ CodexUI ↔ codex-bridge ↔ codex app-server
 
 ### CodexUI to bridge
 
-Expose Unix-domain sockets, supported IPv4/IPv6 legacy/plain stream transports, TLS streams, WebSocket/WSS transports, and RFCOMM variants where available. Present protocol, address family, and encryption as clear choices with the applicable address, port, socket path, WebSocket path, certificate, and trust fields.
+Expose private stdio, Unix-domain sockets, supported IPv4/IPv6 legacy/plain stream transports, TLS streams, WebSocket/WSS transports, and RFCOMM variants where available. Present protocol, address family, and encryption as clear choices with the applicable address, port, socket path, WebSocket path, certificate, and trust fields.
 
 Offer only combinations supported by the installed components. Reuse existing transport configuration and validation rather than implementing a parallel transport layer. A local bridge may be managed regardless of its frontend transport.
 
@@ -95,8 +95,10 @@ Support every row and mixed ownership within a row. The baseline column describe
 | 9 | Remote | Supported remote frontend endpoint | On bridge host | Unix socket | Local CodexUI; remote readiness only | Yes when both remote component owners are configured; otherwise no |
 | 10 | Remote | Supported remote frontend endpoint | On bridge host | Supported network endpoint | Local CodexUI; remote readiness only | Yes with explicit remote management of both components; otherwise no |
 | 11 | Remote on B | Supported remote frontend endpoint | Remote on A | Supported network endpoint | CodexUI on C; remote readiness only | Yes with SSH management of components on A and B; otherwise partial |
+| 12 | Local, CodexUI-owned | Stdio | Local, bridge-owned | Stdio | CodexUI and its descendants | Yes |
+| 13 | Local, CodexUI-owned | Stdio | Independent | Unix socket or supported network endpoint | CodexUI, bridge and any separately managed provider | Only for a managed provider |
 
-A local bridge may also be explicitly externally managed. In that case, the manager launches CodexUI and observes backend readiness without owning the bridge. Support combinations such as an SSH-managed app-server with an externally managed bridge. Whole-system supervision is available only when every component has a configured ownership path.
+A listening local bridge may also be explicitly externally managed. In that case, the manager launches CodexUI and observes backend readiness without owning the bridge. Support combinations such as an SSH-managed app-server with an externally managed bridge. Whole-system supervision is available only when every component has a configured ownership path.
 
 The most distributed setup is:
 
@@ -111,14 +113,15 @@ Optional supervision from C: SSH → A and SSH → B
 
 ## Startup, readiness, and shutdown
 
-- Follow component dependencies: prepare or verify app-server, prepare or verify bridge, then launch and connect CodexUI. For stdio, starting the bridge starts its app-server child.
+- Prepare separately managed providers first. With a listening bridge, establish readiness through the observer client before opening CodexUI. With a private bridge, launch CodexUI and use its connection to determine readiness. Either bridge starts its own stdio app-server.
+- For a private bridge, use the user-only activation socket to report provider status and carry account operations. Keep conversation traffic off this channel. Only the controlling frontend can mutate authentication. A private profile has no additional browser listener or independent controller.
 - Prevent duplicate launches and identify existing managed processes reliably.
 - Distinguish process running, endpoint reachable, and protocol ready. A listening socket is not app-server readiness.
 - Display concrete startup stages, actionable failures, and partial operation when only some components are ready.
 - Keep profiles operationally independent; management, logging, or a failure in one profile must not block the UI or another profile.
 - Stop only processes owned by the selected profile's configured management mechanism. Use graceful shutdown before explicit escalation.
 - Reconnect to existing owned processes after supervision interruptions instead of starting duplicates.
-- Closing CodexUI does not automatically stop its bridge. Closing the manager window leaves running profiles alone.
+- Closing CodexUI stops its private bridge and leaves listening services running. Closing the manager window leaves running profiles alone.
 - Distinguish application quit, profile stop, and profile removal, with clear choices about owned processes. Never delete a Codex home when removing a profile registration.
 
 ## Instructions for manually managed components
@@ -188,7 +191,7 @@ Conversation counts, inference indicators, and related telemetry may be displaye
 
 ## Profile authentication (implementation authorized 2026-10-16)
 
-Provide account status and interactive authentication directly in the manager, separately from process/transport readiness. Support ChatGPT device-code and browser login, OpenAI API-key entry, cancellation, account refresh and confirmed sign-out through the selected app-server. Device-code login must work with reachable remote/external app-servers without SSH; browser callback reachability belongs to the app-server host. Keep credentials owned by the app-server and exclude keys, login URLs and device codes from manager persistence/logging. Preserve independent homes and account state. Respect existing bridge controller ownership; an open CodexUI may release control explicitly and reclaim it after authentication. Provide host-specific CLI alternatives for unsupported methods and prevent connectivity-only startup from implying authentication readiness.
+Provide account status and interactive authentication directly in the manager, separately from process/transport readiness. Support ChatGPT device-code and browser login, OpenAI API-key entry, cancellation, account refresh and confirmed sign-out through the selected app-server. Device-code login must work with reachable remote/external app-servers without SSH; browser callback reachability belongs to the app-server host. Keep credentials owned by the app-server and exclude keys, login URLs and device codes from manager persistence/logging. Preserve independent homes and account state. Respect existing bridge controller ownership. For listening bridges CodexUI may release control explicitly and reclaim it after authentication. For private bridges it retains control during authentication. Provide host-specific CLI alternatives for unsupported methods and prevent connectivity-only startup from implying authentication readiness.
 
 ## Complete profile deletion
 

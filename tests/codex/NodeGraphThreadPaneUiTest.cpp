@@ -21,6 +21,7 @@
 #include <QAbstractItemView>
 #include <QAccessible>
 #include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QComboBox>
 #include <QContextMenuEvent>
@@ -529,7 +530,7 @@ namespace codexui::codex {
                 auto* draft = threadItem(tree, local.id);
                 auto* const stableDraft = draft;
                 auto* parent = draft ? draft->parent() : nullptr;
-                passed &= require(draft && parent && tree->currentItem() == draft &&
+                passed &= require(draft && !draft->toolTip(0).contains("Thread ID:") && parent && tree->currentItem() == draft &&
                                       parent->data(0, Qt::UserRole).toString().toStdString() ==
                                           (local.sectionId.empty() ? local.projectId : local.sectionId),
                                   "a draft is selected inside its chosen project or section");
@@ -592,7 +593,8 @@ namespace codexui::codex {
                 if (promoted)
                     pane.refresh(*promoted);
                 passed &= require(threadItem(tree, admitted->id().canonical) == stableDraft && stableDraft->parent() == parent &&
-                                      tree->currentItem() == stableDraft && !pane.optimisticThread() && !threadItem(tree, local.id),
+                                      tree->currentItem() == stableDraft && !pane.optimisticThread() && !threadItem(tree, local.id) &&
+                                      !stableDraft->toolTip(0).contains("Thread ID:"),
                                   "graph admission promotes the same grouped row without duplication or movement");
                 {
                     auto write = graph.write();
@@ -691,6 +693,9 @@ namespace codexui::codex {
         bool groupedThreadsPreserveIdentityAndInteractions() {
             using namespace nodegraph;
             NodeGraph graph;
+            std::ifstream input(std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/thread-id.json");
+            const auto identity = nlohmann::json::parse(input);
+            const auto threadId = identity.at("id").get<std::string>();
             NodeRef root, child, sibling, firstProject, secondProject, section;
             const auto fields = [](nlohmann::json value) {
                 return *valueFromJson(value).asObject();
@@ -737,7 +742,7 @@ namespace codexui::codex {
                            {{"name", "Personal research"}, {"appearance", {{"icon", "folder"}, {"color", "blue"}}}});
                 const auto standaloneMember = entity(NodeKind::Thread, "standalone-member", {{"name", "Research outside projects"}});
                 write.relate(standaloneMember, RelationKind::SectionMembership, standaloneSection);
-                static_cast<void>(entity(NodeKind::Thread, "ungrouped-thread", {{"name", "Independent conversation"}}));
+                static_cast<void>(entity(NodeKind::Thread, threadId, identity));
                 for (std::string method : {"project/list", "threadSection/list"})
                     entity(NodeKind::Catalog,
                            threadBrowserKey(method, nlohmann::json::object()),
@@ -791,7 +796,7 @@ namespace codexui::codex {
             if (!rootItem || !childItem || !siblingItem)
                 return false;
             const auto* standalone = threadItem(tree, "standalone-section");
-            const auto* ungrouped = threadItem(tree, "ungrouped-thread");
+            auto* ungrouped = threadItem(tree, threadId);
             if (standalone && standalone->childCount()) {
                 const bool expanded = standalone->isExpanded();
                 tree->expandItem(standalone);
@@ -817,7 +822,7 @@ namespace codexui::codex {
                 passed &= require(!tooltip.contains("star") && !tooltip.contains("folder") && !tooltip.contains("appearance"),
                                   "nested and standalone section headings and tooltips ignore appearance metadata");
             }
-            tree->scrollToItem(threadItem(tree, "ungrouped-thread"));
+            tree->scrollToItem(ungrouped);
             QApplication::processEvents();
             const auto currentBeforeContext = tree->currentIndex();
             const auto selectionBeforeContext = tree->selectionModel()->selectedRows();
@@ -826,6 +831,59 @@ namespace codexui::codex {
             passed &= require(tree->currentIndex() == currentBeforeContext &&
                                   tree->selectionModel()->selectedRows() == selectionBeforeContext && selected == activeBeforeContext,
                               "an outer-tree context click preserves the current conversation and shared selection");
+            const auto id = QString::fromStdString(threadId);
+            const auto description = ungrouped->toolTip(0);
+            const auto* accessibleThread = threadAccessible(tree, ungrouped);
+            passed &= require(
+                description.contains("Thread ID: " + id) && description.contains("Created: ") && description.contains("Last activity: ") &&
+                    accessibleThread && accessibleThread->text(QAccessible::Description).contains("Thread ID: " + id) &&
+                    childItem->toolTip(0).contains("Thread ID: group-child") && !standalone->toolTip(0).contains("Thread ID:"),
+                "thread help and accessibility include the complete server ID alongside timestamps for the correct row");
+            const auto directory = qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR");
+            const auto hover = [&](QWidget* widget, QPoint point, const QString& expected, const QString& name) {
+                QHelpEvent help(QEvent::ToolTip, point, widget->mapToGlobal(point));
+                QApplication::sendEvent(widget, &help);
+                QApplication::processEvents();
+                passed &= require(QToolTip::isVisible() && QToolTip::text() == expected, "hover displays the full ID for this row");
+                if (!directory.isEmpty()) {
+                    for (auto* popup : QApplication::topLevelWidgets()) {
+                        if (popup->windowType() == Qt::ToolTip && popup->isVisible()) {
+                            passed &= require(popup->grab().save(directory + "/" + name + ".png"), "thread ID tooltip captured");
+                        }
+                    }
+                }
+                QToolTip::hideText();
+            };
+            hover(tree->viewport(), tree->visualItemRect(ungrouped).center(), description, "thread-id-details");
+            tree->customContextMenuRequested(tree->visualItemRect(ungrouped).center());
+            QApplication::processEvents();
+            auto* threadMenu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            passed &= require(threadMenu && threadMenu->toolTipsVisible(), "thread actions expose their hover information");
+            if (threadMenu) {
+                QAction* copy = nullptr;
+                for (auto* action : threadMenu->actions()) {
+                    if (action->text() == "Copy thread ID") {
+                        copy = action;
+                    }
+                }
+                passed &= require(copy && copy->toolTip() == id && copy->isEnabled(), "Copy thread ID previews the exact ID");
+                if (copy) {
+                    threadMenu->setActiveAction(copy);
+                    hover(threadMenu, threadMenu->actionGeometry(copy).center(), id, "thread-id-preview");
+                    if (!directory.isEmpty()) {
+                        passed &= require(threadMenu->grab().save(directory + "/thread-id-menu.png"), "thread menu captured");
+                    }
+                    QApplication::clipboard()->clear();
+                    click(threadMenu, threadMenu->actionGeometry(copy).center());
+                    passed &= require(QApplication::clipboard()->text() == id && tree->currentIndex() == currentBeforeContext &&
+                                          tree->selectionModel()->selectedRows() == selectionBeforeContext &&
+                                          selected == activeBeforeContext && mutations.empty(),
+                                      "copying an inactive thread writes only its full ID and leaves the active thread unchanged");
+                    passed &= require(!QApplication::activePopupWidget(), "the native copy action dismisses its menu");
+                } else {
+                    threadMenu->close();
+                }
+            }
             const auto projectsFirst = [&] {
                 const int first = tree->indexOfTopLevelItem(threadItem(tree, "project-a"));
                 const int second = tree->indexOfTopLevelItem(threadItem(tree, "project-b"));

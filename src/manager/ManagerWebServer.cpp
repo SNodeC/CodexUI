@@ -21,7 +21,6 @@
 #include <nlohmann/json_fwd.hpp>
 #include <signal.h>
 #include <stdexcept>
-#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
@@ -75,20 +74,12 @@ namespace codexui::manager {
             "--manager-web-password-file", "Owner-only file containing the HTTP Basic password", "FILE", std::string{}, CLI::Validator{});
         core::SNodeC::init(argc, argv);
         root.getOption("--daemonize")->check(CLI::IsMember({"false"}));
-        bool configurationOnly = false;
-        for (int index = 1; index < argc; ++index) {
-            const std::string_view argument(argv[index]);
-            configurationOnly = configurationOnly || argument == "-h" || argument.starts_with("--help") || argument == "-s" ||
-                                argument == "--show-config" || argument == "-w" || argument == "--write-config" || argument == "-v" ||
-                                argument == "--version" || argument == "-k" || argument == "--kill" ||
-                                argument.starts_with("--command-line");
-        }
         return {path->as<std::string>(),
                 screenshot->as<std::string>(),
                 assets->as<std::string>(),
                 user->as<std::string>(),
                 password->as<std::string>(),
-                configurationOnly};
+                root.isConfigOnly()};
     }
     ManagerWebServer::ManagerWebServer(ManagerOptions options)
         : options_(std::move(options)) {

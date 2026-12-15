@@ -114,7 +114,7 @@ function render() {
         open.textContent = p.busy ? 'Working…' : p.ready ? 'Open CodexWUI' : 'Start & open CodexWUI';
         open.title = p.browserUrl || 'Configure a browser WebSocket listener in this profile.';
     }
-    $('summary').textContent = `${state.profiles.length} profiles · ${state.profiles.filter((p) => p.ready).length} ready`;
+    $('summary').textContent = `${state.profiles.length} ${state.profiles.length === 1 ? 'profile' : 'profiles'} · ${state.profiles.filter((p) => p.ready).length} ready`;
     $('error').textContent = actionError || state.error || (state.profiles.length ? '' : 'Create a profile to get started.');
     const profile = current();
     if (profile && state.detail.configuration) {
@@ -132,6 +132,7 @@ function render() {
         $('signin').disabled = !connected || !state.detail.authenticationAvailable;
         $('signout').disabled = !connected || !state.detail.authenticationAvailable;
         $('cancel').disabled = !connected || !state.detail.authenticating;
+        $('start').hidden = state.detail.configuration.deployment.bridge.transport === 'stdio';
         $('edit').disabled = !connected || !profile.editable;
         $('remove').disabled = !connected || !profile.editable;
         for (const action of ['start', 'stop', 'native', 'delete']) { $(action).disabled = !connected || profile.busy; }
@@ -154,11 +155,10 @@ const labels = {
     name: 'Name',
     description: 'Description',
     accent: 'Accent',
-    codexHome: 'CODEX_HOME',
+    'codex-home': 'CODEX_HOME',
+    command: 'Executable',
+    config: 'Native configuration file',
     uiExecutable: 'Native CodexUI executable',
-    bridgeExecutable: 'Bridge executable',
-    appServerExecutable: 'App-server executable',
-    probeExecutable: 'Readiness client executable',
     shareInstructions: 'Link global instructions for a new local home',
     browserAddress: 'Browser address (optional public HTTP(S) URL)',
     ownership: 'Process ownership',
@@ -170,66 +170,128 @@ const labels = {
     host: 'Connect host / browser hostname',
     bindHost: 'Listener bind address',
     port: 'Port',
-    socketPath: 'Unix socket path',
-    webSocketPath: 'WebSocket path',
+    path: 'Unix socket path',
+    endpoint: 'WebSocket path',
     certificate: 'TLS certificate path',
     privateKey: 'TLS private-key path',
     caCertificate: 'CA certificate path',
     serverName: 'TLS server name',
     channel: 'Bluetooth channel'
 };
-async function edit(configuration, revision) {
-    editing = {configuration: structuredClone(configuration), revision};
+function edit(configuration, revision, capabilities) {
+    const apply = (result) => {
+        capabilities = result;
+        for (const select of $('fields').querySelectorAll('[data-transport]')) {
+            const supported = result?.[select.dataset.transport];
+            select.disabled = !supported?.length;
+            for (const option of select.options) { option.disabled = !supported?.includes(option.value); }
+        }
+        $('edit-error').textContent = result?.supported ? 'Installed transports checked.' : 'Check installed transports and select supported options.';
+    };
+    $('check-tools').onclick = () => perform(async () => {
+        const draft = editing;
+        $('check-tools').disabled = true;
+        try {
+            const result = await api('discover', draft);
+            if (editing === draft) { apply(result); }
+        } finally { $('check-tools').disabled = false; }
+    });
+    editing = {configuration, revision};
     $('fields').replaceChildren();
-    configuration = editing.configuration;
-    const groups = {Identity: Object.fromEntries(Object.entries(configuration).filter(([, value]) => typeof value !== 'object')), Bridge: configuration.bridge, 'App-server': configuration.appServer, 'Native connection': configuration.frontend, Provider: configuration.provider, 'Additional browser listener': configuration.browser};
+    const d = configuration.deployment;
+    const groups = {Identity: configuration, 'Native connection': d.bridge, Provider: d['app-server']};
+    if (d.bridge.transport !== 'stdio') {
+        groups.Bridge = configuration.bridge ??= structuredClone(state.host);
+        groups['Readiness client'] = d.controller ??= {command: state.probeCommand, config: '/dev/null'};
+        groups['Additional browser listener'] = configuration.browser ?? {transport: 'disabled'};
+    } else {
+        for (const key of ['bridge', 'frontend', 'browser', 'browserOptions']) { delete configuration[key]; }
+        if (d.controller && d.controller.command !== state.probeCommand) { capabilities = undefined; }
+        delete d.controller;
+        configuration.browserAddress = '';
+    }
+    if (d['app-server'].transport !== 'stdio') {
+        groups['App-server'] = configuration.appServer ??= structuredClone(state.host);
+    } else { delete configuration.appServer; delete configuration.provider; }
     for (const [group, fields] of Object.entries(groups)) {
         const section = document.createElement('fieldset');
         const legend = document.createElement('legend');
         legend.textContent = group;
         section.append(legend);
-        for (const [key, value] of Object.entries(fields)) {
+        const browser = group === 'Additional browser listener';
+        const provider = group === 'Provider';
+        const modes = state.transports[provider ? 'app-server' : 'bridge'];
+        const options = browser ? 'browserOptions' : provider ? 'provider' : 'frontend';
+        const extra = {};
+        if (fields.host != null) {
+            extra.bindHost = '';
+            if (fields.security === 'tls') {
+                extra.certificate = extra.privateKey = '';
+                if (!browser) { extra.caCertificate = extra.serverName = ''; }
+            }
+        }
+        const entries = Object.entries({...fields, ...extra}).filter(([key, value]) => !['security', 'family'].includes(key) &&
+            (group !== 'Identity' || (typeof value !== 'object' && (key !== 'browserAddress' || d.bridge.transport !== 'stdio'))));
+        for (const [key, value] of entries) {
+            const target = key in extra ? (configuration[options] ??= {}) : fields;
             const label = document.createElement('label');
             label.textContent = labels[key];
             let choices;
             if (key === 'ownership') { choices = [[0, 'Managed locally'], [1, 'Managed over SSH'], [2, 'Started externally']]; }
             if (key === 'accent') { choices = ['blue', 'green', 'purple', 'teal', 'amber', 'orange'].map((x) => [x, x]); }
             if (key === 'transport') {
-                const transports = state.transports[group === 'Provider' ? 'provider' : group === 'Additional browser listener' ? 'browser' : 'frontend'];
-                choices = transports.map((x) => [x, x]);
+                choices = Object.entries(modes).filter(([, mode]) => !browser || mode.transport === 'ws')
+                    .map(([id, mode]) => [id, [mode.transport, mode.family, mode.security].filter(Boolean).join(' ')]);
+                if (browser) { choices.unshift(['disabled', 'Disabled']); }
             }
             const input = document.createElement(choices ? 'select' : key === 'environment' || key === 'description' ? 'textarea' : 'input');
             if (choices) {
                 for (const [id, text] of choices) { input.add(new Option(text, id)); }
-            } else if (input instanceof HTMLInputElement) { input.type = typeof value === 'boolean' ? 'checkbox' : typeof value === 'number' ? 'number' : 'text'; }
+            } else if (input instanceof HTMLInputElement) { input.type = typeof value === 'boolean' ? 'checkbox' : key === 'channel' || typeof value === 'number' ? 'number' : 'text'; }
             input.name = `${group}.${key}`;
             input.value = key === 'environment' ? Object.entries(value).map(([k, v]) => `${k}=${v}`).join('\n') : value;
+            if (key === 'transport') {
+                input.dataset.transport = browser ? 'browser' : options;
+                input.value = Object.keys(modes).find((id) => ['transport', 'family', 'security'].every((k) => modes[id][k] === fields[k])) ?? 'disabled';
+            } else if (key in extra) { input.value = target[key] ?? ''; }
             input.checked = value === true;
             input.readOnly = key === 'id';
             label.append(input);
             section.append(label);
+            if (['command', 'uiExecutable', 'ownership'].includes(key)) {
+                input.oninput = () => {
+                    editing = {...editing};
+                    apply();
+                };
+            }
             input.onchange = () => perform(async () => {
                 input.setCustomValidity('');
                 try {
-                    const target = group === 'Identity' ? editing.configuration : fields;
-                    if (key === 'environment') {
+                    if (key === 'transport') {
+                        const next = structuredClone(modes[input.value]);
+                        if (browser) {
+                            if (next) { configuration.browser = next; } else { delete configuration.browser; }
+                        } else {
+                            for (const k of ['command', 'config', 'codex-home']) { if (k in fields) { next[k] = fields[k]; } }
+                            d[provider ? 'app-server' : 'bridge'] = next;
+                        }
+                        delete configuration[options];
+                        edit(configuration, revision, capabilities);
+                        (document.querySelector(`select:enabled[name="${input.name}"]`) ?? $('check-tools')).focus();
+                    } else if (key === 'environment') {
                         target[key] = Object.fromEntries(input.value.split('\n').filter((line) => line.trim()).map((line) => {
                             const index = line.indexOf('=');
                             if (index < 1) { throw new Error('Environment entries must use KEY=value.'); }
                             return [line.slice(0, index), line.slice(index + 1)];
                         }));
-                    } else { target[key] = typeof value === 'boolean' ? input.checked : typeof value === 'number' ? Number(input.value) : input.value; }
-                    if (group !== 'Identity') {
-                        const groupKey = {'Bridge': 'bridge', 'App-server': 'appServer', 'Native connection': 'frontend', 'Provider': 'provider', 'Additional browser listener': 'browser'}[group];
-                        editing.configuration[groupKey] = fields;
-                    }
+                    } else { target[key] = typeof value === 'boolean' ? input.checked : typeof value === 'number' || key === 'channel' ? Number(input.value) : input.value; }
                 } catch (error) { input.setCustomValidity(error.message); throw error; }
             });
         }
         $('fields').append(section);
     }
-    $('edit-error').textContent = '';
-    $('editor').showModal();
+    apply(capabilities);
+    if (!$('editor').open) { $('editor').showModal(); }
 }
 $('profile-form').onsubmit = (event) => {
     event.preventDefault();
@@ -239,7 +301,7 @@ $('profile-form').onsubmit = (event) => {
         await reload();
     });
 };
-$('new').onclick = () => perform(async () => { const draft = await api('new'); await edit(draft.configuration, draft.revision); });
+$('new').onclick = () => perform(async () => { const draft = await api('new'); edit(draft.configuration, draft.revision); });
 $('import').onclick = () => $('import-file').click();
 $('import-file').onchange = () => perform(async () => {
     const document = JSON.parse(await $('import-file').files[0].text());
@@ -252,8 +314,8 @@ for (const [action, label] of [['start', 'Start / connect backend'], ['native', 
         if (action !== 'stop' || confirm('Stop only this profile’s owned components?')) { await command(action); }
     }).id = action;
 }
-button($('actions'), 'Configure…', () => edit(state.detail.configuration, state.revision)).id = 'edit';
-button($('actions'), 'Export', async () => download('profile.json', JSON.stringify({version: 1, profiles: [state.detail.configuration]}, null, 2)));
+button($('actions'), 'Configure…', () => edit(structuredClone(state.detail.configuration), state.revision)).id = 'edit';
+button($('actions'), 'Export', async () => download('profile.json', JSON.stringify({version: state.profileVersion, profiles: [state.detail.configuration]}, null, 2)));
 button($('actions'), 'Remove registration…', async () => {
     if (confirm('Remove this registration? Profile data and credentials will remain.')) { await command('remove'); }
 }).id = 'remove';

@@ -308,31 +308,27 @@ function ThreadPane({session, onRequestNewThread, onRequestGroup, onRequestForkW
         const draftActive = draftSubmissions.some(value => value.state === "queued" || value.state === "inFlight");
         const draftFailed = !draftActive && draftSubmissions.some(value => value.state === "failed");
         const unsent = session.hasUnsentDraft(presentationKey);
-        const status = thread?.status ?? UnknownStatus;
+        const tone = indicatorTones.get(id) ?? "muted";
         const hasChildren = (thread?.childThreadOrder.length ?? 0) > 0;
         const promptAnimating = session.threadPromptAnimating(id);
         const optimisticClass = draftFailed ? " optimistic-failed"
             : promptAnimating ? " prompt-awaiting"
                 : draft ? " optimistic-awaiting" : "";
         const title = draft?.name || thread?.title || (draft ? "New thread" : id);
-        const detail = draft ? draftFailed ? "not created" : "creating" : thread?.cwd || thread?.preview || id;
-        const statusText = draft ? detail : displayStatus(status);
+        const statusText = draft ? draftFailed ? "not created" : "creating" : displayStatus(thread?.status ?? UnknownStatus);
         const parentId = session.model.childOwnership(id)?.parentThreadId;
         const recentAt = session.threadRecentAt(id);
         const hoverDetails = [title, `Workspace: ${thread?.cwd || draft?.workspace || "Unknown"}`,
             `Status: ${statusText}`,
-            ...(indicatorTones.get(id) === "indirect" ? ["Indirect activity: running descendant"] : []),
+            ...(tone === "indirect" ? ["Indirect activity: running descendant"] : []),
             `Recent turn: ${recentAt === undefined ? "Unknown" : threadTimestampText(recentAt)}`,
             `Created: ${thread?.createdAt === undefined ? "Unknown" : threadTimestampText(thread.createdAt)}`,
             `Last activity: ${thread?.lastActivityAt === undefined ? "Unknown" : threadTimestampText(thread.lastActivityAt)}`,
-            ...(parentId ? [`Parent: ${session.model.thread(parentId)?.title || parentId}`] : [])];
-        if (unsent) {
-            hoverDetails.push("Unsent draft");
-        }
-        if (["uninspected", "failed"].includes(indicatorTones.get(id) ?? "")) {
-            hoverDetails.push(indicatorTones.get(id) === "failed" ? "Failed result not yet inspected in this thread or a descendant"
-                : "Finished result not yet inspected in this thread or a descendant");
-        }
+            ...(thread ? [`Thread ID: ${thread.id}`] : []),
+            ...(parentId ? [`Parent: ${session.model.thread(parentId)?.title || parentId}`] : []),
+            ...(unsent ? ["Unsent draft"] : []),
+            ...(tone === "failed" ? ["Failed result not yet inspected in this thread or a descendant"] : []),
+            ...(tone === "uninspected" ? ["Finished result not yet inspected in this thread or a descendant"] : [])];
         const accessibleDetails = hoverDetails.join(", ");
         const contextOpen = Boolean(contextMenu && "threadId" in contextMenu && contextMenu.threadId === id && contextMenu.presentationKey === presentationKey);
         return <div key={presentationKey} role="treeitem" aria-level={depth + 1} aria-selected={selected === id}
@@ -343,7 +339,7 @@ function ThreadPane({session, onRequestNewThread, onRequestGroup, onRequestForkW
                 <button className="tree-toggle" disabled={!hasChildren} onClick={() => toggle(id, presentationKey, expanded)} aria-label={expanded ? "Collapse child threads" : "Expand child threads"}>{hasChildren && <FoldIcon collapsed={!expanded} leading />}</button>
                 <button className="thread-row" aria-current={selected === id ? "true" : undefined}
                     aria-label={`Open ${accessibleDetails}`} onClick={() => runThreadPaneNavigation(() => session.selectThread(id, presentationKey), onClose)}>
-                    <StatusDot tone={draftFailed ? "danger" : draft ? "warning" : indicatorTones.get(id) || "muted"} unsent={unsent} /><span className="thread-title">{title}</span>
+                    <StatusDot tone={draftFailed ? "danger" : draft ? "warning" : tone} unsent={unsent} /><span className="thread-title">{title}</span>
                 </button>
                 {thread && <button className="thread-menu-trigger" title="Thread actions" aria-label={`Actions for ${thread.title || id}`}
                     aria-haspopup="menu" aria-expanded={contextOpen}
@@ -445,6 +441,7 @@ function ThreadPane({session, onRequestNewThread, onRequestGroup, onRequestForkW
                 onClick={() => invokeContextAction(() => session.unsubscribeThread(contextThread.id, contextMenu.presentationKey))}>Unsubscribe</button>
             <button role="menuitem" disabled={!!subscriptionReason || unloaded || !!subscriptionPhase && subscriptionPhase !== "paused"}
                 title={subscriptionReason} onClick={() => invokeContextAction(() => onRequestResumeOptions({threadId: contextThread.id, presentationKey: contextMenu.presentationKey}, true))}>Change developer instructions…</button>
+            <CopyButton role="menuitem" label="Copy thread ID" title={contextThread.id} content={{text: contextThread.id, markdown: false}}>Copy thread ID</CopyButton>
             <button role="menuitem" disabled={session.workspaceChangeUnavailable(contextThread.id, contextMenu.presentationKey) !== ""} title={session.workspaceChangeUnavailable(contextThread.id, contextMenu.presentationKey)} onClick={() => invokeContextAction(() => onRequestWorkspace({threadId: contextThread.id, presentationKey: contextMenu.presentationKey}))}>Change workspace…</button>
             <button role="menuitem" disabled={!session.canSubmit() || session.operationPending("thread.rename", contextThread.id, contextMenu.presentationKey)} onClick={() => invokeContextAction(() => { const name = window.prompt("Thread name", contextThread.title); if (name?.trim()) session.renameThread(contextThread.id, name.trim(), contextMenu.presentationKey); })}>Rename</button>
             <button role="menuitem" disabled={!session.canSubmit() || session.operationPending("thread.fork", contextThread.id, contextMenu.presentationKey)} onClick={() => invokeContextAction(() => session.forkThread(contextThread.id, undefined, contextMenu.presentationKey))}>Quick fork</button>
@@ -890,7 +887,7 @@ export async function writeCardClipboard(content: CardCopyContent): Promise<"cop
     catch { return "failed"; }
 }
 
-function CopyButton({content, label, className = "", disabled = false, role, onCopy, children}: {content: CardCopyContent; label: string; className?: string; disabled?: boolean; role?: "menuitem"; children?: ReactNode; onCopy?: (content: CardCopyContent) => ClipboardOutcome | Promise<ClipboardOutcome> | void}) {
+function CopyButton({content, label, title, className = "", disabled = false, role, onCopy, children}: {content: CardCopyContent; label: string; title?: string; className?: string; disabled?: boolean; role?: "menuitem"; children?: ReactNode; onCopy?: (content: CardCopyContent) => ClipboardOutcome | Promise<ClipboardOutcome> | void}) {
     const [feedback, setFeedback] = useState<ClipboardOutcome>();
     const timer = useRef<ReturnType<typeof setTimeout>>();
     useEffect(() => () => { if (timer.current) { clearTimeout(timer.current); } }, []);
@@ -903,7 +900,7 @@ function CopyButton({content, label, className = "", disabled = false, role, onC
         }
         return;
     };
-    return <span className="card-copy-control"><button type="button" role={role} className={`${className}${feedback === "copied" ? " copied" : ""}`} disabled={disabled} aria-label={label} onClick={event => { event.stopPropagation(); void copy(); }}>{children ?? <CopyIcon checked={feedback === "copied"} />}</button>
+    return <span className="card-copy-control"><button type="button" role={role} title={title} className={`${className}${feedback === "copied" ? " copied" : ""}`} disabled={disabled} aria-label={label} onClick={event => { event.stopPropagation(); void copy(); }}>{children ?? <CopyIcon checked={feedback === "copied"} />}</button>
         {feedback && <span className={`card-copy-overlay${feedback === "copied" ? "" : " failed"}`} role="status" aria-live="polite">{feedback === "copied" ? "Copied" : "Copy failed"}</span>}</span>;
 }
 
@@ -1155,10 +1152,10 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
         };
     }, [presentationKey, snapshot.selectedThreadLoading, threadTransitionActive]);
     const [presentation, setPresentation] = useState(storedConversationPresentation);
-    const [checkpointScope, setCheckpointScope] = useState<readonly CheckpointCategory[]>(allCheckpointCategories);
-    const scopeLabel = checkpointScope.length === allCheckpointCategories.length ? "All checkpoints"
+    const [checkpointScope, setCheckpointScope] = useState<readonly CheckpointCategory[]>([]);
+    const scopeLabel = checkpointScope.length === 0 ? "All checkpoints"
         : checkpointScope.length === 1 ? CheckpointCategories[checkpointScope[0]!].label
-        : checkpointScope.length === 0 ? "No categories" : `${checkpointScope.length} categories`;
+        : `${checkpointScope.length} categories`;
     const authored = session.composerDrafts.get(presentationKey);
     const prompt = authored?.text ?? "";
     const attachments = authored?.attachments ?? (projectionId === DraftThreadId ? snapshot.newThreadDraft?.attachments ?? [] : []);
@@ -1303,10 +1300,12 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
     const navigationEnabled = !threadTransitionActive && conversation.sections.some(section => section.cards.length > 0);
     const atFirstOpening = openingCards[0] !== undefined && navigation.anchor?.cardKey === stableKey(openingCards[0].key)
         && (navigation.anchor?.pixelOffset ?? -Infinity) >= -1;
-    const loadedSections = () => session.conversation(authoritativeCount).sections
-        .map(section => ({...section, cards: section.cards.filter(cardVisible)}));
-    const navigationSections = navigationEnabled && navigation.anchor ? loadedSections() : [];
+    const history = navigationEnabled && conversation.hiddenAuthoritativeItemCount ? session.conversation(authoritativeCount) : conversation;
+    const navigationSections = navigationEnabled ? history.sections.map(section => ({...section, cards: section.cards.filter(cardVisible)})) : [];
     const atBottom = navigation.following || (navigation.anchor?.pixelOffset ?? 0) > 1 && Boolean(scroll.current && scroll.current.scrollHeight - scroll.current.scrollTop - scroll.current.clientHeight <= 1);
+    const previous = checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, -1, atBottom);
+    const next = checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, 1, atBottom);
+
     const acknowledgeVisibleResult = () => {
         const result = thread?.uninspectedResult;
         const container = scroll.current;
@@ -1342,10 +1341,9 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
             const key = stableKey(card.key);
             const loaded = session.conversation(authoritativeCount);
             const section = loaded.sections.find(section => section.cards.some(item => stableKey(item.key) === key));
-            const target = section?.cards.find(item => stableKey(item.key) === key);
-            if (target) {
-                const root = section?.cards.find(item => section.rootCardKey && stableKey(item.key) === stableKey(section.rootCardKey));
-                if (root && root !== target && cardCollapsed(root, stableKey(root.key))) {
+            if (section) {
+                const root = section.cards.find(item => section.rootCardKey && stableKey(item.key) === stableKey(section.rootCardKey));
+                if (root && stableKey(root.key) !== key && cardCollapsed(root, stableKey(root.key))) {
                     viewport.setCardCollapsed(projectionId, presentationKey, stableKey(root.key), false);
                 }
                 const position = loaded.sections.flatMap(section => section.cards).findIndex(item => stableKey(item.key) === key);
@@ -1362,10 +1360,6 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
             }
         }
     };
-    const navigateAdjacent = (direction: number) => {
-        navigateTo(checkpointNavigationTarget(loadedSections(), checkpointScope, navigation.anchor, direction, atBottom));
-    };
-
     const renderCard = (card: VisibleCardData, nested?: ReactNode, turnContainer = false, nestedCard = false) => {
         const key = stableKey(card.key); const collapsed = cardCollapsed(card, key);
         return <Card key={`${presentationKey}:${key}`} card={card} active={conversation.activeTurnId === card.turnId} collapsed={collapsed} onToggle={() => toggleCard(key, collapsed)} onCopy={copyCard} times={card.key.kind === "item" ? targetTimes(session.model, {threadId: card.threadId, turnId: card.turnId, itemId: card.itemId}) : []}
@@ -1402,41 +1396,47 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
             </div>
             <div className="conversation-lockup"><div className="thread-heading-context"><h1>{thread?.title ?? (projectionId === DraftThreadId ? snapshot.newThreadDraft?.name || "New thread" : "Select a thread")}</h1>
                 {thread && <span className={`conversation-state ${statusTone(thread.status)}`}>{displayStatus(thread.status)}</span>}
-                <div className="turn-navigation" aria-label="Checkpoint navigation">
-                    <button aria-label="Previous checkpoint; current checkpoint opening when inside it" data-tooltip="Previous checkpoint / checkpoint opening" disabled={!navigationEnabled || !checkpointScope.length || Boolean(navigation.anchor && !checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, -1, atBottom))} onClick={() => navigateAdjacent(-1)}>↑</button>
-                    <Menu key={`turns:${presentationKey}:${threadTransitionActive}`} className="turn-outline" label={scopeLabel} disabled={!navigationEnabled}>{() => {
-                        const destinations = checkpointDestinations(loadedSections(), checkpointScope);
-                        const current = checkpointNavigationTarget(loadedSections(), checkpointScope, navigation.anchor, 0, atBottom);
-                        const selectedKey = current ? stableKey(current.key) : "";
-                        return <><div className="checkpoint-categories" role="group" aria-label="Checkpoint categories" onClick={event => event.stopPropagation()}>
-                            {allCheckpointCategories.map(category => {
-                                const {label, icon} = CheckpointCategories[category];
-                                return <button key={category} value={category} data-tooltip={label} title={label} aria-label={label} aria-pressed={checkpointScope.includes(category)}
-                                    onClick={() => setCheckpointScope(current => current.includes(category)
-                                        ? current.filter(item => item !== category) : [...current, category])}>{icon}</button>;
-                            })}
-                        </div>
-                            {!presentation.showCodexUpdates && checkpointScope.includes("updates") && <button onClick={() => updatePresentation({showCodexUpdates: true})}>Codex updates are hidden — Show updates</button>}
-                            <div className="turn-outline-count">{destinations.length} loaded{thread?.historyHasMore ? " · earlier available" : ""}</div>
-                            {conversation.hasMore && <button disabled={historyPagePending} onClick={loadEarlier}>{historyPagePending ? "Loading earlier history…" : "Load earlier history"}</button>}
-                            {destinations.map(({card, turn, action, preview, label}) => <button className="checkpoint-entry" aria-label={label} key={stableKey(card.key)} aria-current={stableKey(card.key) === selectedKey ? "true" : undefined}
-                                onClick={() => navigateTo(card)} title={label}><span style={{fontWeight: action === "Opening" ? "bold" : undefined}}>{String(turn).padStart(2, "0")} |</span><strong>{action}</strong><span>{preview}</span></button>)}</>;
-                    }}</Menu>
-                    <button aria-label="Next checkpoint" data-tooltip="Next checkpoint" disabled={!navigationEnabled || !checkpointScope.length || Boolean(navigation.anchor && !checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, 1, atBottom))} onClick={() => navigateAdjacent(1)}>↓</button>
-                    <button aria-label="First turn; load earlier history if needed" data-tooltip={historyPagePending ? "Loading earlier history…" : "First turn"} disabled={!navigationEnabled || historyLoading || (!conversation.hasMore && (openingCards.length === 0 || atFirstOpening))} onClick={() => navigateTo(turnOpenings(loadedSections())[0], true)}>↥</button>
-                    <button className="conversation-latest" disabled={navigation.following || !navigationEnabled} aria-label="Latest output; resume following" data-tooltip="Latest output / resume following" onClick={() => {
-                        pendingGeometry.current = {presentationKey, following: true, anchor: undefined, focus: true};
-                        updateScroll(scroll.current?.scrollTop ?? 0, true);
-                        forceCardState(value => value + 1);
-                    }}>↧</button>
-                </div>
-                <CopyButton className="thread-workspace-copy" label="Copy thread workspace" disabled={!thread?.cwd} content={{text: thread?.cwd ?? "", markdown: false}} />
                 </div>
                 <button className="thread-workspace" disabled={!thread || session.workspaceChangeUnavailable(projectionId, presentationKey) !== ""} title={`${thread?.cwd || "Workspace not reported"}\n${session.workspaceChangeUnavailable(projectionId, presentationKey) || "Change workspace…"}`} aria-label={`Thread workspace: ${thread?.cwd || "Workspace not reported"}`} onClick={() => onRequestWorkspace({threadId: projectionId, presentationKey})}>{thread?.cwd || "Workspace not reported"}</button>
                 {!thread && <p className="conversation-meta">{projectionId === DraftThreadId ? `${snapshot.newThreadDraft?.workspace ?? ""} | Send a message to create this thread.` : "Choose a thread from the left."}</p>}
                 <div className="conversation-facts"><TokenUsage content={usage} />
                 {thread && <button className="thread-timing" onClick={() => onInspect("timing", {threadId: projectionId})} aria-label="Thread timing" title={timingDetails(protocolTimes(thread.raw, "Thread"))}>◷</button>}
-                {thread?.lastActivityAt !== undefined && <p className="conversation-activity">{lastActivityText(thread.lastActivityAt)}</p>}</div></div>
+                {thread?.lastActivityAt !== undefined && <p className="conversation-activity">{lastActivityText(thread.lastActivityAt)}</p>}</div>
+                <div className="checkpoint-controls">
+                    <div className="checkpoint-categories" role="group" aria-label="Checkpoint categories">
+                        {allCheckpointCategories.map(category => {
+                            const {label, icon} = CheckpointCategories[category];
+                            return <button key={category} value={category} data-tooltip={label} title={label} aria-label={label} aria-pressed={checkpointScope.includes(category)}
+                                onClick={() => setCheckpointScope(current => current.includes(category)
+                                    ? current.filter(item => item !== category)
+                                    : current.length + 1 === allCheckpointCategories.length ? [] : [...current, category])}>{icon}</button>;
+                        })}
+                    </div>
+                    <div className="turn-navigation" aria-label="Checkpoint navigation">
+                        <button aria-label="Previous checkpoint; current checkpoint opening when inside it" data-tooltip="Previous checkpoint / checkpoint opening" disabled={!previous} onClick={() => navigateTo(previous)}>↑</button>
+                        <Menu key={`turns:${presentationKey}:${threadTransitionActive}`} className="turn-outline" label={scopeLabel} disabled={!navigationEnabled}>{() => {
+                            const destinations = checkpointDestinations(navigationSections, checkpointScope);
+                            const current = checkpointNavigationTarget(navigationSections, checkpointScope, navigation.anchor, 0, atBottom);
+                            return <>
+                                {!presentation.showCodexUpdates && (!checkpointScope.length || checkpointScope.includes("updates")) && <button onClick={() => updatePresentation({showCodexUpdates: true})}>Codex updates are hidden — Show updates</button>}
+                                <div className="turn-outline-count">{destinations.length} loaded{thread?.historyHasMore ? " · earlier available" : ""}</div>
+                                {conversation.hasMore && <button disabled={historyPagePending} onClick={loadEarlier}>{historyPagePending ? "Loading earlier history…" : "Load earlier history"}</button>}
+                                {destinations.map(({card, turn, action, preview, label}) => <button className="checkpoint-entry" aria-label={label} key={stableKey(card.key)} aria-current={card === current ? "true" : undefined}
+                                    onClick={() => navigateTo(card)} title={label}><span style={{fontWeight: action === "Opening" ? "bold" : undefined}}>{String(turn).padStart(2, "0")} |</span><strong>{action}</strong><span>{preview}</span></button>)}</>;
+                        }}</Menu>
+                        <button aria-label="Next checkpoint" data-tooltip="Next checkpoint" disabled={!next} onClick={() => navigateTo(next)}>↓</button>
+                        <div className="thread-endpoints">
+                            <button aria-label="First turn; load earlier history if needed" data-tooltip={historyPagePending ? "Loading earlier history…" : "First turn"} disabled={!navigationEnabled || historyLoading || (!conversation.hasMore && (openingCards.length === 0 || atFirstOpening))} onClick={() => navigateTo(turnOpenings(navigationSections)[0], true)}>↥</button>
+                            <button className="conversation-latest" disabled={navigation.following || !navigationEnabled} aria-label="Latest output; resume following" data-tooltip="Latest output / resume following" onClick={() => {
+                                pendingGeometry.current = {presentationKey, following: true, anchor: undefined, focus: true};
+                                updateScroll(scroll.current?.scrollTop ?? 0, true);
+                                forceCardState(value => value + 1);
+                            }}>↧</button>
+                            <CopyButton className="thread-workspace-copy" label="Copy thread workspace" disabled={!thread?.cwd} content={{text: thread?.cwd ?? "", markdown: false}} />
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
         <div className={`conversation-scroll${threadTransitionActive ? " thread-loading" : ""}`} ref={scroll}
             onPointerDownCapture={acknowledgeVisibleResult} onKeyDownCapture={acknowledgeVisibleResult} onWheelCapture={acknowledgeVisibleResult}
@@ -1536,9 +1536,9 @@ function Menu({label, className, children, disabled = false, context, onClose, r
         onKeyDown={event => {
             if (role === "menu" && event.key === "Escape") {
                 event.preventDefault(); event.stopPropagation(); event.currentTarget.hidePopover();
-            } else if (typeof children === "function" && !(event.target as HTMLElement).closest("select, input, textarea, [aria-pressed]")
+            } else if (typeof children === "function" && !(event.target as HTMLElement).closest("select, input, textarea")
                 && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
-                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled, [aria-pressed])")];
+                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
                 const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
                 const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : current + (event.key === "ArrowUp" ? -1 : 1);
                 buttons[Math.max(0, Math.min(buttons.length - 1, next))]?.focus();

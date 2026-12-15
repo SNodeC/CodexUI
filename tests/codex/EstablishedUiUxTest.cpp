@@ -18,6 +18,7 @@
 #include "codex/middle/ThreadPane.h"
 #include "codex/nodegraph/NodeGraph.h"
 #include "codex/ui/ExpandingPromptEditor.h"
+#include "codex/ui/NodeGraphUiAdapter.h"
 #include "codex/ui/UiStyle.h"
 #include "codex/ui/UiViewState.h"
 
@@ -47,6 +48,8 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
+#include <QSplitter>
 #include <QStyleFactory>
 #include <QTemporaryDir>
 #include <QTextCursor>
@@ -997,7 +1000,8 @@ bool workspaceAndSocketSelectionContract() {
     ConnectionDialog connection({{"selected", "unix"},
                                  {"available",
                                   {{{"key", "unix"}, {"kind", "unix"}, {"label", "Unix"}, {"path", socket.toStdString()}},
-                                   {{"key", "ipv4"}, {"kind", "network"}, {"label", "IPv4"}, {"host", "127.0.0.1"}, {"port", 4500}}}}});
+                                   {{"key", "ipv4"}, {"kind", "network"}, {"label", "IPv4"}, {"host", "127.0.0.1"}, {"port", 4500}},
+                                   {{"key", "stdio"}, {"kind", "stdio"}, {"label", "Private bridge (stdio)"}}}}});
     connection.show();
     QPushButton* browse = nullptr;
     for (auto* button : connection.findChildren<QPushButton*>()) {
@@ -1027,6 +1031,36 @@ bool workspaceAndSocketSelectionContract() {
         connection.findChild<QComboBox*>()->setCurrentIndex(1);
         result &= expect(!browse->isVisible() && connection.selection().at("host") == "127.0.0.1",
                          "network hosts retain text entry without a socket chooser");
+    }
+    auto* transports = connection.findChild<QComboBox*>();
+    auto* port = connection.findChild<QSpinBox*>();
+    if (transports && port) {
+        transports->setFocus();
+        QKeyEvent end(QEvent::KeyPress, Qt::Key_End, Qt::NoModifier);
+        QApplication::sendEvent(transports, &end);
+        result &= expect(connection.selection() == nlohmann::json{{"transport", "stdio"}} && !port->isVisible() &&
+                             std::ranges::none_of(connection.findChildren<QLineEdit*>(),
+                                                  [](const auto* field) {
+                                                      return field->isVisible();
+                                                  }),
+                         "private transport exposes no command or address fields");
+        capture(connection, "private-bridge");
+        QFont enlarged = connection.font();
+        enlarged.setPointSize(16);
+        connection.setFont(enlarged);
+        capture(connection, "private-bridge-large");
+        transports->setCurrentIndex(0);
+        result &= expect(browse && browse->isVisible() && connection.selection().at("path") == socket.toStdString(),
+                         "leaving stdio restores the Unix socket controls");
+        transports->setCurrentIndex(2);
+        for (auto* button : connection.findChildren<QPushButton*>()) {
+            if (button->text() == "Apply and connect") {
+                button->click();
+            }
+        }
+        result &= expect(connection.result() == QDialog::Accepted, "a configured private bridge needs no endpoint override");
+    } else {
+        result &= expect(false, "connection dialog contains transport and port widgets");
     }
     return result;
 }
@@ -1682,18 +1716,39 @@ bool composerDraftsSurviveRestart() {
     const QString mode = arguments.size() == 3 ? arguments.at(1) : QString{};
     const QString first = QStringLiteral("  first draft α\n\nlast line\n");
     const QString second = QStringLiteral("second draft β\n");
-    TurnSettingsContext a;
-    a.identity = "restart-a";
-    a.serverIdentity = "server-a";
+    const auto context = [&](const char* command) {
+        nodegraph::NodeGraph graph;
+        nodegraph::NodeRef thread;
+        {
+            auto write = graph.write();
+            const auto connection = write.upsert({nodegraph::NodeKind::Connection, "connection"});
+            const bool restored = mode != "--draft-restart-write";
+            const nodegraph::Value::Object selected{{"key", "stdio"}, {"identity", command}, {"label", restored ? "Renamed" : "Original"}};
+            const nodegraph::Value::Object disabled{{"key", "unix"}, {"path", restored ? "/different.sock" : "/initial.sock"}};
+            write.setField(connection,
+                           "settings",
+                           nodegraph::Value::Object{{"selected", "stdio"}, {"available", nodegraph::Value::Array{selected, disabled}}});
+            thread = write.upsert({nodegraph::NodeKind::Thread, "restart-a"});
+            static_cast<void>(write.finish());
+        }
+        return ui::NodeGraphUiAdapter(graph).turnSettings(thread).value();
+    };
+    auto a = context("private-command-a");
     a.providerAuthorityRevision = 1;
     a.threadIncarnation = 101;
     auto b = a;
     b.identity = "restart-b/α%";
     b.threadIncarnation = 102;
     auto other = a;
-    other.serverIdentity = "server-b";
-    bool passed = true;
-    if (mode == "--draft-restart-write") {
+    other.serverIdentity = context("private-command-b").serverIdentity;
+    bool passed =
+        expect(!a.serverIdentity.empty() && a.serverIdentity != other.serverIdentity, "private bridge invocations isolate drafts");
+    if (mode == "--draft-restart-profile") {
+        ComposerPane composer;
+        composer.setTurnSettingsContext(a);
+        passed &= expect(composer.promptEditor()->toPlainText().isEmpty(), "an independent profile cannot load the first profile's text");
+        composer.promptEditor()->setPlainText("isolated profile draft");
+    } else if (mode == "--draft-restart-write") {
         ComposerPane composer;
         composer.setTurnSettingsContext(a);
         composer.promptEditor()->setPlainText(first);
@@ -1769,9 +1824,11 @@ bool composerDraftsSurviveRestart() {
     } else {
         QTemporaryDir preferences(QDir::tempPath() + "/composer-restart-XXXXXX");
         passed &= expect(preferences.isValid(), "restart fixtures have isolated preferences");
-        for (const auto* step : {"--draft-restart-write", "--draft-restart-read", "--draft-restart-clean"}) {
+        for (const auto* step : {"--draft-restart-write", "--draft-restart-profile", "--draft-restart-read", "--draft-restart-clean"}) {
             QProcess child;
-            child.start(QCoreApplication::applicationFilePath(), {QString::fromLatin1(step), preferences.path()});
+            const auto root =
+                QString::fromLatin1(step) == "--draft-restart-profile" ? preferences.filePath("profile-b") : preferences.path();
+            child.start(QCoreApplication::applicationFilePath(), {QString::fromLatin1(step), root});
             const bool finished = child.waitForFinished(15000);
             const bool succeeded = finished && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0;
             passed &= expect(succeeded, step);
@@ -2774,6 +2831,9 @@ bool checkpointNavigationUsesCardIdentity() {
     auto* trigger = region.findChild<QToolButton*>("conversationTurnOutline");
     auto* updates = region.findChild<QToolButton*>("conversationUpdatesToggle");
     auto* list = region.findChild<QTreeWidget*>("conversationTurnList");
+    auto* menu = region.findChild<QFrame*>("conversationTurnMenu");
+    auto* first = region.findChild<QToolButton*>("conversationFirstTurn");
+    auto* latest = region.findChild<QToolButton*>("conversationLatest");
     const auto settleNavigation = [&] {
         QElapsedTimer wait;
         wait.start();
@@ -2785,9 +2845,11 @@ bool checkpointNavigationUsesCardIdentity() {
             QCoreApplication::processEvents();
         }
     };
-    result &= expect(switches.size() == 6 && trigger && updates && list && std::ranges::all_of(switches, &QToolButton::isChecked),
-                     "checkpoint UI defaults to All checkpoints");
-    if (switches.size() == 6 && trigger && updates && list) {
+    result &= expect(switches.size() == 6 && trigger && updates && list && menu && first && latest &&
+                         std::ranges::none_of(switches, &QToolButton::isChecked) &&
+                         std::ranges::all_of(switches, &QToolButton::isVisible) && trigger->text() == "All checkpoints",
+                     "six visible, unchecked filters default to All checkpoints");
+    if (switches.size() == 6 && trigger && updates && list && menu && first && latest) {
         updates->setChecked(true);
         view.beginThreadSelection(snapshot.threadId);
         static_cast<void>(view.reconcileStaged(snapshot));
@@ -2866,29 +2928,65 @@ bool checkpointNavigationUsesCardIdentity() {
                          "reveal reuses the existing presentation toggle");
         const std::array<QString, 6> labels{
             "Turn openings", "Codex updates", "Your steering", "Questions & answers", "Answers", "Final answers"};
+        menu->close();
+        region.activateWindow();
+        settleNavigation();
+        const int triggerWidth = trigger->width();
+        const bool firstAvailable = first->isEnabled();
+        const bool latestAvailable = latest->isEnabled();
+        const auto visibleCards = view.conversationModel()->rowCount();
+        const auto reading = view.navigationTarget();
         const auto select = [&](int mask) {
+            menu->close();
             for (auto* button : switches) {
-                const auto category = std::ranges::find(labels, button->accessibleName());
-                if (category != labels.end() && button->isChecked() != bool(mask & (1 << (category - labels.begin())))) {
+                if (button->isChecked()) {
                     button->click();
                 }
             }
+            QStringList active;
+            for (int index = 0; index < switches.size(); ++index) {
+                auto* button = switches[index];
+                result &= expect(button->accessibleName() == labels[index], "category names match their positions");
+                if (mask & (1 << index)) {
+                    button->click();
+                    active.append(labels[index]);
+                }
+            }
+            const auto scope = View::NavigationScopes::fromInt(mask);
+            const auto expectedLabel = active.isEmpty() || active.size() == 6 ? QStringLiteral("All checkpoints")
+                                       : active.size() == 1                   ? active.front().replace('&', "&&")
+                                                                              : QStringLiteral("%1 categories").arg(active.size());
+            result &= expect(trigger->text() == expectedLabel && trigger->width() == triggerWidth && !menu->isVisible() &&
+                                 trigger->fontMetrics().horizontalAdvance(QString(expectedLabel).replace("&&", "&")) < triggerWidth,
+                             "one fixed-width label identifies every selection without opening the outline");
+            for (int index = 0; index < switches.size(); ++index) {
+                result &= expect(switches[index]->isChecked() == (mask != 63 && bool(mask & (1 << index))),
+                                 "selecting all six returns to the unchecked state");
+            }
+            result &= expect(
+                region.findChild<QToolButton*>("conversationPreviousTurn")->isEnabled() == !view.navigationTarget(-1, scope).empty() &&
+                    region.findChild<QToolButton*>("conversationNextTurn")->isEnabled() == !view.navigationTarget(1, scope).empty() &&
+                    first->isEnabled() == firstAvailable && latest->isEnabled() == latestAvailable &&
+                    view.conversationModel()->rowCount() == visibleCards && view.navigationTarget() == reading && updates->isChecked(),
+                "filters change adjacent targets without changing visible cards, position or presentation");
+            trigger->click();
+            settleNavigation();
         };
         auto* keyboardSwitch = switches.front();
         keyboardSwitch->setFocus();
-        for (bool enabled : {false, true}) {
+        for (bool enabled : {true, false}) {
             for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
                 QKeyEvent space(type, Qt::Key_Space, Qt::NoModifier);
                 QApplication::sendEvent(keyboardSwitch, &space);
             }
-            result &= expect(keyboardSwitch->hasFocus() && keyboardSwitch->isChecked() == enabled && list->isVisible(),
-                             "Space toggles the focused category without closing the outline or moving focus");
+            result &= expect(keyboardSwitch->hasFocus() && keyboardSwitch->isChecked() == enabled && !list->isVisible(),
+                             "Space toggles the focused category without opening the outline or moving focus");
         }
         for (int mask = 0; mask < 64; ++mask) {
             select(mask);
             QStringList expected;
             for (const auto& id : contract.at("expected").at("all")) {
-                bool included = false;
+                bool included = mask == 0;
                 for (std::size_t index = 0; index < labels.size(); ++index) {
                     const auto& ids = contract.at("expected").at(scopes[index + 1].first);
                     included |= (mask & (1 << index)) && std::find(ids.begin(), ids.end(), id) != ids.end();
@@ -2902,18 +3000,11 @@ bool checkpointNavigationUsesCardIdentity() {
                 actual.append(list->topLevelItem(index)->data(0, Qt::UserRole).toString());
             }
             result &= expect(list->isVisible() && actual == expected, "each combination shows the ordered union in the open outline");
-            if (mask == 0) {
-                result &= expect(!region.findChild<QToolButton*>("conversationPreviousTurn")->isEnabled() &&
-                                     !region.findChild<QToolButton*>("conversationNextTurn")->isEnabled() && trigger->isEnabled(),
-                                 "an empty selection disables adjacent navigation and keeps its category controls reachable");
-            }
         }
         select(1 << 2);
-        settleNavigation();
-        result &=
-            expect(trigger->text() == "Your steering" && list->topLevelItemCount() == 2, "scope changes refresh the same bounded outline");
+        result &= expect(trigger->text() == "Your steering" && list->topLevelItemCount() == 2,
+                         "the bounded outline opens with the selected scope");
         select(1 << 3);
-        settleNavigation();
         result &= expect(trigger->text() == "Questions && answers" && list->topLevelItemCount() == 2 &&
                              list->topLevelItem(0)->text(2).contains("Which implementation should I use?") &&
                              list->topLevelItem(1)->text(2).contains("Which edge cases need checking?"),
@@ -2926,7 +3017,6 @@ bool checkpointNavigationUsesCardIdentity() {
         result &= expect(list->columnWidth(2) >= list->viewport()->width() / 2,
                          "message previews occupy at least half the popup width");
         select(63);
-        settleNavigation();
         for (int row = 0; row < list->topLevelItemCount(); ++row) {
             const auto* item = list->topLevelItem(row);
             result &= expect(item->font(0).bold() == (item->text(1) == "Opening") && item->font(1).bold() && !item->font(2).bold() &&
@@ -2936,11 +3026,9 @@ bool checkpointNavigationUsesCardIdentity() {
                              "bold status labels fit their column while descriptions retain left alignment and matching tooltips");
         }
         if (!qEnvironmentVariableIsEmpty("CODEXUI_TEST_EVIDENCE_DIR")) {
-            region.findChild<QFrame*>("conversationTurnMenu")
-                ->grab()
-                .save(qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR") + "/native-checkpoint-columns.png");
+            menu->grab().save(qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR") + "/native-checkpoint-columns.png");
         }
-        region.findChild<QFrame*>("conversationTurnMenu")->close();
+        menu->close();
         auto streamed = snapshot.sections[0].cards[1];
         streamed.itemId = "later-update";
         streamed.key = AuthoritativeItemKey{streamed.threadId, streamed.turnId, streamed.itemId};
@@ -2960,7 +3048,7 @@ bool checkpointNavigationUsesCardIdentity() {
         settleNavigation();
         result &= expect(reveal && reveal->isVisible() && list->topLevelItemCount() == 0,
                          "empty hidden-only history retains the explicit reveal action");
-        region.findChild<QFrame*>("conversationTurnMenu")->close();
+        menu->close();
         snapshot.sections.clear();
         for (int number = 1; number <= 1200; ++number) {
             TurnSection section;
@@ -2992,7 +3080,7 @@ bool checkpointNavigationUsesCardIdentity() {
         result &= expect(list->topLevelItemCount() == 1201 && last->text(0) == "1200 |" && last->text(1) == "Final answer" &&
                              list->columnWidth(1) >= QFontMetrics(last->font(1)).horizontalAdvance(last->text(1)),
                          "a final-answer label beyond Qt's default measurement sample still fits its status column");
-        region.findChild<QFrame*>("conversationTurnMenu")->close();
+        menu->close();
     }
     return result;
 }
@@ -3023,7 +3111,9 @@ bool turnNavigationUsesTheExistingHeader() {
     const auto switches = region.findChildren<QToolButton*>("checkpointCategory");
     result &= expect(switches.size() == 6 && outline && outline->text() == "All checkpoints", "All checkpoints is the default");
     for (auto* button : switches) {
-        button->setChecked(button->accessibleName() == "Turn openings");
+        if (button->accessibleName() == "Turn openings") {
+            button->click();
+        }
     }
     ConversationSnapshot snapshot;
     snapshot.threadId = "header-navigation";
@@ -3071,7 +3161,7 @@ bool turnNavigationUsesTheExistingHeader() {
     }
     QCoreApplication::processEvents();
     result &= expect(outline && outline->isEnabled(), "navigation enables after staged history commits");
-    if (first && previous && outline && next && latest && presentation && title && workspace && copy && state) {
+    if (switches.size() == 6 && first && previous && outline && next && latest && presentation && title && workspace && copy && state) {
         const QRect header = presentation->geometry();
         region.conversation().navigateToCheckpoint(stableKey(snapshot.sections.front().cards.front().key));
         QCoreApplication::processEvents();
@@ -3088,16 +3178,15 @@ bool turnNavigationUsesTheExistingHeader() {
         const auto bounds = [&region](QWidget* widget) {
             return QRect(widget->mapTo(&region, QPoint()), widget->size());
         };
-        result &= expect(bounds(state).left() > bounds(title).right() && bounds(state).left() - bounds(title).right() <= 8,
-                         "status sits immediately beside a short thread title");
+        result &= expect(bounds(state).left() > bounds(title).right() && bounds(state).right() == bounds(copy).right(),
+                         "a short title leaves the status aligned with the right edge");
         const QFont originalTitleFont = title->font();
         title->setStyleSheet(QStringLiteral("font-size:%1pt;").arg(originalTitleFont.pointSizeF() + 3));
         region.setThreadHeading(QStringLiteral("Renamed thread"), {}, {}, QStringLiteral("waiting"));
         QCoreApplication::processEvents();
-        result &=
-            expect(title->text() == QStringLiteral("Renamed thread") && state->text() == QStringLiteral("waiting") &&
-                       title->font().pointSizeF() > originalTitleFont.pointSizeF() && bounds(state).left() - bounds(title).right() <= 8,
-                   "renames and font changes keep the full short title and its status together");
+        result &= expect(title->text() == QStringLiteral("Renamed thread") && state->text() == QStringLiteral("waiting") &&
+                             title->font().pointSizeF() > originalTitleFont.pointSizeF() && bounds(state).right() == bounds(copy).right(),
+                         "renames and font changes keep the short title and right-aligned status visible");
         title->setStyleSheet({});
         QCoreApplication::processEvents();
         result &= expect(title->text() == QStringLiteral("Renamed thread"),
@@ -3110,7 +3199,7 @@ bool turnNavigationUsesTheExistingHeader() {
         region.setThreadWorkspace(longPath, {}, [&workspaceOpened] {
             workspaceOpened = true;
         });
-        for (int width : {1100, 820, 460, 340}) {
+        for (int width : {1100, 820, 460, 340, 600}) {
             region.resize(width, 700);
             QCoreApplication::processEvents();
             if (title->text().isEmpty() || region.minimumSizeHint().width() != minimumWidth) {
@@ -3118,15 +3207,29 @@ bool turnNavigationUsesTheExistingHeader() {
                           << " minimum=" << region.minimumSizeHint().width() << " baseline=" << minimumWidth
                           << " title=" << title->text().toStdString() << '\n';
             }
-            int right = bounds(state).right();
+            const auto filters = bounds(switches.front()).united(bounds(switches.back()));
+            int right = -1;
+            for (auto* button : switches) {
+                result &= expect(button->isVisible() && bounds(button).left() > right && bounds(button).top() == filters.top() &&
+                                     bounds(button).width() == bounds(previous).width() && !button->toolTip().isEmpty(),
+                                 "six full-size category switches remain visible and ordered");
+                right = bounds(button).right();
+            }
+            const bool wrapped = filters.bottom() < bounds(previous).top();
+            result &= expect(
+                filters.left() == bounds(title).left() && filters.top() > bounds(workspace).bottom() && wrapped == (width < 500) &&
+                    (wrapped || (bounds(previous).left() > right && std::abs(bounds(previous).center().y() - filters.center().y()) <= 1)),
+                "the dedicated controls row wraps between filters and navigation in narrow panes");
+            right = -1;
             for (auto* button : {previous, outline, next, first, latest, copy}) {
-                result &= expect(std::abs(bounds(button).center().y() - bounds(title).center().y()) <= 1 &&
-                                     !button->accessibleName().isEmpty() && bounds(button).left() > right,
-                                 "turn controls, thread endpoints and rightmost Copy follow title/status in one accessible row");
+                result &= expect(std::abs(bounds(button).center().y() - bounds(previous).center().y()) <= 1 &&
+                                     !button->accessibleName().isEmpty() && bounds(button).left() > right &&
+                                     bounds(button).right() < region.width(),
+                                 "checkpoint and endpoint controls stay aligned with the rightmost Copy");
                 right = bounds(button).right();
             }
             result &= expect(region.minimumSizeHint().width() == minimumWidth && region.width() == std::max(width, minimumWidth) &&
-                                 bounds(state).left() > bounds(title).right() && bounds(state).right() < bounds(previous).left() &&
+                                 bounds(state).left() > bounds(title).right() && bounds(state).right() == bounds(copy).right() &&
                                  bounds(first).left() - bounds(next).right() > bounds(next).left() - bounds(outline).right() &&
                                  bounds(first).left() - bounds(next).right() == bounds(copy).left() - bounds(latest).right() &&
                                  std::abs(bounds(state).center().y() - bounds(title).center().y()) <= 1 && title->width() > 0 &&
@@ -3176,7 +3279,7 @@ bool turnNavigationUsesTheExistingHeader() {
         latest->click();
         QCoreApplication::processEvents();
         result &= expect(region.conversation().mode() == ConversationView::Mode::Following && latest->isVisible() && !latest->isEnabled(),
-                         "the actual Latest control restores following without a toolbar row");
+                         "the Latest control restores following independently of the checkpoint selection");
         auto* commandOutput = region.conversation().findChild<CommandOutputView*>(QStringLiteral("commandOutputView"));
         result &= expect(commandOutput && commandOutput->verticalScrollBar()->maximum() > 0,
                          "the actual header fixture includes scrollable command output");
@@ -3257,7 +3360,7 @@ bool turnNavigationUsesTheExistingHeader() {
                 result &=
                     expect(list->indexOfTopLevelItem(list->currentItem()) == 0 && list->visualItemRect(list->topLevelItem(0)).top() >= 0,
                            "Home returns to the first selectable prompt after End");
-                QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QKeyEvent enter(QEvent::KeyPress, point == available.topLeft() ? Qt::Key_Return : Qt::Key_Enter, Qt::NoModifier);
                 QApplication::sendEvent(list, &enter);
                 QCoreApplication::processEvents();
                 result &= expect(!menu->isVisible() &&
@@ -3298,6 +3401,21 @@ bool turnNavigationUsesTheExistingHeader() {
         QCoreApplication::processEvents();
         result &= expect(first->isVisible() && !first->isEnabled(), "First remains visible until final-page item hydration finishes");
         region.conversation().setHistoryRequestPending(snapshot.threadId, false);
+        region.resize(1536, 850);
+        region.showSidebar(true);
+        region.showInspector(true);
+        QCoreApplication::processEvents();
+        for (const int width : {834, 460, 834}) {
+            auto* splitter = region.splitterWidget();
+            splitter->setSizes({282, width, splitter->width() - 2 * splitter->handleWidth() - 282 - width});
+            QCoreApplication::processEvents();
+            const auto filters = bounds(switches.front()).united(bounds(switches.back()));
+            result &= expect(region.width() == 1536 &&
+                                 (width == 460 ? filters.bottom() < bounds(previous).top()
+                                               : filters.top() == bounds(previous).top() && filters.right() < bounds(previous).left()) &&
+                                 switches.front()->isChecked() && outline->text() == "Turn openings",
+                             "changing the splitter alone wraps and reunites the groups without resetting the filter");
+        }
         if (!qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR").isEmpty()) {
             region.resize(1400, 850);
             region.conversation().navigateToCheckpoint(stableKey(snapshot.sections.front().cards.front().key));
@@ -3434,7 +3552,8 @@ int main(int argc, char **argv) {
     const auto run = [&passed, navigationOnly, draftRestartOnly](const char* name, bool (*test)()) {
         if ((!draftRestartOnly || std::string(name) == "composerDraftsSurviveRestart") &&
             (!navigationOnly || std::string(name) == "checkpointNavigationUsesCardIdentity" ||
-             std::string(name) == "turnNavigationUsesTheExistingHeader")) {
+             std::string(name) == "turnNavigationUsesTheExistingHeader" ||
+             std::string(name) == "completeMiddleSurfaceRetainsPaneAndHeadingBehavior")) {
             const bool casePassed = test();
             if (!casePassed) {
                 std::cerr << "CASE FAILED: " << name << '\n';

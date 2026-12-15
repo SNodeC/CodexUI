@@ -97,6 +97,7 @@ struct ThreadListRow {
   std::optional<std::int64_t> pendingPromptAdmittedAtMs;
   std::size_t pending = 0;
   bool awaitingPromptConversation = false;
+  bool hasServerId = false;
   bool archived = false;
   std::vector<ThreadListRow> children;
   ProtocolTimes timing{};

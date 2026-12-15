@@ -1195,6 +1195,10 @@ test("pending request responses require current controller authority and resolve
     assert.doesNotMatch(retainedDiagnostic, /echo safe/u);
     assert.match(retainedDiagnostic, /redacted; inspect the typed Requests view/u,
         "Protocol diagnostics do not retain raw server-request content");
+    assert.equal(session.releaseController(), true);
+    socket.receive({kind: "bridge.diagnostic", connectionId: "request-controller",
+        code: "controller-release-rejected", message: "Please answer the pending app-server requests before handing over control."});
+    assert.match(session.getSnapshot().notice, /answer the pending/u);
     assert.equal(session.canResolvePending(request), true);
     assert.equal(session.resolvePending(request, {choice: "accept"}), true);
     assert.equal(session.resolvePending(request, {choice: "accept"}), false);
@@ -1202,6 +1206,14 @@ test("pending request responses require current controller authority and resolve
         && !Object.hasOwn(message.payload, "method"));
     assert.equal(responses.length, 1, "a repeated action cannot emit a duplicate JSON-RPC response");
     assert.equal(session.isPendingResolving(request), true);
+    const refusal = requestId => socket.receive({kind: "bridge.diagnostic", connectionId: "request-controller",
+        code: "frontend-message-rejected", message: "provider refused delivery", details: {errorCode: -32005, requestId}});
+    refusal("77");
+    assert.equal(session.isPendingResolving(request), true, "string ID cannot unlock the numeric request");
+    refusal(77);
+    assert.equal(session.canResolvePending(request), true, "definitive refusal permits deliberate retry");
+    assert.equal(socket.sent.filter(value => value.payload?.id === 77).length, 1, "no automatic retry");
+    assert.equal(session.resolvePending(request, {choice: "decline"}), true);
 
     socket.receive(appserver({jsonrpc: "2.0", method: "serverRequest/resolved", params: {
         requestId: 77, threadId: "thread-request",
@@ -1265,6 +1277,10 @@ test("pending request identity is immutable until retirement and resets before s
     assert.equal(session.isPendingResolving(replacement), false);
     assert.equal(session.canResolvePending(first), false);
     assert.equal(session.canResolvePending(replacement), true);
+    assert.equal(session.resolvePending(replacement, {choice: "decline"}), true);
+    socket.receive({kind: "bridge.provider", state: "disconnected", providerGeneration: 1});
+    assert.match(session.getSnapshot().notice, /response.*unknown/iu, "provider loss leaves delivery explicitly unknown");
+    assert.equal(session.canResolvePending(replacement), false);
     session.dispose();
 });
 

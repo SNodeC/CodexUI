@@ -610,7 +610,7 @@ void graphNotificationsPrecedeRetirementRelease(Configuration &configuration) {
   for (;;) {
     ProtocolDiagnostic filler{{{"sequence", Value(fillerCount)}}, {}};
     const ChannelSendStatus status =
-        channels.sendProtocolDiagnostic(filler);
+        channels.sendEvent(filler);
     if (status == ChannelSendStatus::QueueFull)
       break;
     require(status == ChannelSendStatus::Accepted,
@@ -6054,7 +6054,7 @@ void createdThreadSelectionSurvivesRescan(
                 }
                 while (channels.workerToQtSizeApprox() < ThreadChannels::WorkerToQtCapacity - ThreadChannels::WorkerToQtReservedSlots) {
                     ProtocolDiagnostic filler;
-                    static_cast<void>(channels.sendProtocolDiagnostic(filler));
+                    static_cast<void>(channels.sendEvent(filler));
                 }
                 require(worker.completeCreatedThread(
                             {DecodedMessageKind::ClientResult, "thread/start", creationId, {{"thread", Value(created)}}, creation.primary},
@@ -7176,7 +7176,7 @@ void reverseInteractionCarriesOnlyAuthoredResponse(
       "approval sends one typed action containing only authored decision data");
 
   if (response) {
-      static_cast<void>(worker.failInteractionResponse(request.primary, "CodexBridge rejected the response", response->payload));
+      static_cast<void>(worker.recordInteractionResponse(request.primary, "CodexBridge rejected the response", response->payload));
   }
   auto *review = shell.findChild<QPushButton *>(
       QStringLiteral("pendingRequestReviewButton"));
@@ -7224,9 +7224,7 @@ void reverseInteractionCarriesOnlyAuthoredResponse(
           "a retained retry cannot be admitted twice before authoritative "
           "acknowledgement");
   if (retry)
-    static_cast<void>(worker.failInteractionResponse(
-        request.primary, "CodexBridge rejected the retried response",
-        retry->payload));
+      static_cast<void>(worker.recordInteractionResponse(request.primary, "CodexBridge rejected the retried response", retry->payload));
   require(spinUntil([&] { return review && review->isEnabled(); }),
           "the authoritative retry failure restores the retained response for "
           "deliberate recovery");

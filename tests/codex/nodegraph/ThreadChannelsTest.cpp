@@ -27,6 +27,7 @@
 
 namespace {
 
+using codexui::nodegraph::AccountEvent;
 using codexui::nodegraph::Attachment;
 using codexui::nodegraph::ChannelSendStatus;
 using codexui::nodegraph::deliveryGuaranteed;
@@ -207,14 +208,12 @@ bool testDescriptorsAndVariantOrder() {
 
   ProtocolDiagnostic diagnostic{{{"reason", "new-thread"}}, {}};
   const ProtocolDiagnostic expectedDiagnostic = diagnostic;
-  passed &= expect(channels.sendProtocolDiagnostic(diagnostic) ==
+  passed &= expect(channels.sendEvent(diagnostic) ==
                        ChannelSendStatus::Accepted,
                    "a protocol diagnostic is admitted worker-to-Qt");
   WorkerStopped stopped{"normal stop"};
   const WorkerStopped expectedStopped = stopped;
-  passed &=
-      expect(channels.sendWorkerStopped(stopped) == ChannelSendStatus::Accepted,
-             "worker termination is admitted worker-to-Qt");
+  passed &= expect(channels.sendEvent(stopped) == ChannelSendStatus::Accepted, "worker termination is admitted worker-to-Qt");
 
   const EventFd::DrainResult workerWake = channels.drainWorkerToQtWake();
   passed &= expect(workerWake.status == EventFd::DrainStatus::Drained &&
@@ -383,7 +382,7 @@ bool testGraphCoalescingAndRetiredLifetime() {
     ProtocolDiagnostic diagnostic{
         {{"sequence", codexui::nodegraph::Value(attempt)}}, {}};
     const ChannelSendStatus status =
-        channels.sendProtocolDiagnostic(diagnostic);
+        channels.sendEvent(diagnostic);
     if (status == ChannelSendStatus::QueueFull) {
       reachedOrdinaryLimit = true;
       break;
@@ -399,11 +398,16 @@ bool testGraphCoalescingAndRetiredLifetime() {
                  channels.workerToQtSizeApprox() == ordinaryAdmissions,
              "protocol diagnostics preserve the terminal slot");
 
+  AccountEvent completion{"fixture-login-completed"};
+  channels.failNextWorkerToQtWakeForTest();
+  const auto status = channels.sendEvent(completion);
+  passed &= expect(!messageAdmitted(status) && completion.line == "fixture-login-completed",
+                   "a full mailbox never claims admission of a lost account event");
+  passed &= expect(!messageAdmitted(channels.sendEvent(completion)), "further loss cannot consume the stop slot");
   WorkerStopped stopped{"worker finished while Qt was saturated"};
-  passed &= expect(
-      channels.sendWorkerStopped(stopped) == ChannelSendStatus::Accepted &&
-          channels.workerToQtSizeApprox() == ThreadChannels::WorkerToQtCapacity,
-      "the reserved slot still admits WorkerStopped");
+  passed &= expect(channels.sendEvent(stopped) == ChannelSendStatus::Accepted &&
+                       channels.workerToQtSizeApprox() == ThreadChannels::WorkerToQtCapacity,
+                   "the reserved slot still admits WorkerStopped");
 
   NodeGraph graph;
   NodeRef affected;
@@ -489,10 +493,11 @@ bool testGraphCoalescingAndRetiredLifetime() {
   passed &=
       expect(fifoOrder,
              "queued worker notifications preserve FIFO order after rescan");
-  passed &= expect(channels.tryReceiveForQt(message) &&
-                       std::holds_alternative<WorkerStopped>(message) &&
-                       std::get<WorkerStopped>(message).reason ==
-                           "worker finished while Qt was saturated",
+  passed &= expect(channels.tryReceiveForQt(message) && std::holds_alternative<AccountEvent>(message) &&
+                       std::get<AccountEvent>(message).line.empty(),
+                   "one explicit account loss survives mailbox pressure and a failed wake");
+  passed &= expect(channels.tryReceiveForQt(message) && std::holds_alternative<WorkerStopped>(message) &&
+                       std::get<WorkerStopped>(message).reason == "worker finished while Qt was saturated",
                    "WorkerStopped follows ordinary notifications");
   passed &= expect(!channels.tryReceiveForQt(message),
                    "rescan is synthesized only once");
@@ -525,7 +530,7 @@ bool testGraphCoalescingAndRetiredLifetime() {
     for (std::size_t index = 0;; ++index) {
       ProtocolDiagnostic filler{
           {{"sequence", codexui::nodegraph::Value(index)}}, {}};
-      if (orderedChannels.sendProtocolDiagnostic(filler) ==
+      if (orderedChannels.sendEvent(filler) ==
           ChannelSendStatus::QueueFull)
         break;
     }
@@ -617,7 +622,7 @@ bool testGraphCoalescingAndRetiredLifetime() {
     for (std::size_t index = 0;; ++index) {
       ProtocolDiagnostic filler{
           {{"sequence", codexui::nodegraph::Value(index)}}, {}};
-      if (resetChannels.sendProtocolDiagnostic(filler) ==
+      if (resetChannels.sendEvent(filler) ==
           ChannelSendStatus::QueueFull)
         break;
     }
@@ -757,10 +762,17 @@ bool testWakeFailureAfterAdmission() {
       "an unwoken shutdown remains available to the worker timeout drain");
 
   ThreadChannels workerChannels;
+  AccountEvent terminal{"fixture-account-result"};
+  WorkerToQtMessage delivered;
+  workerChannels.failNextWorkerToQtWakeForTest();
+  passed &= expect(workerChannels.sendEvent(terminal) == ChannelSendStatus::AcceptedWakeFailed &&
+                       workerChannels.tryReceiveForQt(delivered) && std::holds_alternative<AccountEvent>(delivered) &&
+                       std::get<AccountEvent>(delivered).line == "fixture-account-result" && !workerChannels.tryReceiveForQt(delivered),
+                   "an admitted account message survives a wake failure exactly once");
   workerChannels.failNextWorkerToQtWakeForTest();
   ProtocolDiagnostic diagnostic{{{"subject", "fallback diagnostic"}}, {}};
   const ChannelSendStatus workerStatus =
-      workerChannels.sendProtocolDiagnostic(diagnostic);
+      workerChannels.sendEvent(diagnostic);
   WorkerToQtMessage workerMessage;
   passed &=
       expect(workerStatus == ChannelSendStatus::AcceptedWakeFailed &&

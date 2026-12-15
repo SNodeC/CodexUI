@@ -43,7 +43,7 @@ namespace codexui {
         }
         return result;
     }
-    bool ProfileWindow::attach(QWidget& window) {
+    bool ProfileWindow::attach(QWidget& window, std::function<void(QIODevice*)> manage) {
         const QString name = qEnvironmentVariable("CODEXUI_PROFILE_NAME");
         if (!name.isEmpty()) {
             window.setWindowTitle(name + QStringLiteral(" · CodexUI"));
@@ -55,16 +55,31 @@ namespace codexui {
         bool result = true;
         if (!socketPath_.isEmpty()) {
             server_.setSocketOptions(QLocalServer::UserAccessOption);
-            connect(&server_, &QLocalServer::newConnection, &window, [this, &window] {
+            connect(&server_, &QLocalServer::newConnection, &window, [this, &window, manage] {
                 while (auto* socket = server_.nextPendingConnection()) {
                     connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-                    socket->close();
-                    window.showNormal();
-                    window.raise();
-                    window.activateWindow();
-                    if (auto* handle = window.windowHandle()) {
-                        handle->requestActivate();
-                    }
+                    socket->setReadBufferSize(65536);
+                    const auto receive = [socket, &window, manage] {
+                        if (socket->canReadLine() || socket->bytesAvailable() >= socket->readBufferSize()) {
+                            socket->disconnect(&window);
+                            const auto command = socket->readLine();
+                            if (command == "manage\n" && manage) {
+                                manage(socket);
+                            } else {
+                                socket->close();
+                                if (command == "activate\n") {
+                                    window.showNormal();
+                                    window.raise();
+                                    window.activateWindow();
+                                    if (auto* handle = window.windowHandle()) {
+                                        handle->requestActivate();
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    connect(socket, &QLocalSocket::readyRead, &window, receive);
+                    receive();
                 }
             });
             result = server_.listen(socketPath_);

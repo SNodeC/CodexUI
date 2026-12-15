@@ -3,6 +3,7 @@
 
 #include "manager/Profile.h"
 
+#include <functional>
 #include <qcontainerfwd.h>
 #include <qjsonobject.h>
 #include <qlist.h>
@@ -14,9 +15,6 @@
 
 namespace codexui::manager {
     class ProfileRuntime;
-}
-
-namespace codexui::manager {
     // Qt-thread authority shared by the window and the HTTP adapter.
     class ManagerController final : public QObject {
         Q_OBJECT
@@ -29,6 +27,11 @@ namespace codexui::manager {
         [[nodiscard]] QString error() const;
         [[nodiscard]] int revision() const;
         QString replace(const QVector<Profile>& profiles, int expectedRevision);
+        using Reply = std::function<void(QJsonObject)>;
+        static void discover(QObject* owner, const Profile& profile, Reply done);
+        void save(const Profile& profile, int expectedRevision, Reply done);
+        void dispatch(const QString& action, const QJsonObject& body, Reply done);
+        QString importProfiles(const QVector<Profile>& profiles, int expectedRevision);
         QString remove(const QString& id, int expectedRevision);
         QString deleteData(const QString& id, const QString& name, bool exclusive, int expectedRevision);
         QJsonObject request(const QString& action, const QJsonObject& body);

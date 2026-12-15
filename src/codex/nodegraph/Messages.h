@@ -34,14 +34,18 @@ struct ProtocolDiagnostic final {
   bool operator==(const ProtocolDiagnostic &) const = default;
 };
 
+struct AccountEvent final {
+    std::string line;
+    bool operator==(const AccountEvent&) const = default;
+};
+
 struct WorkerStopped final {
   std::string reason;
 
   bool operator==(const WorkerStopped &) const = default;
 };
 
-using WorkerToQtMessage =
-    std::variant<GraphChanged, ProtocolDiagnostic, WorkerStopped>;
+using WorkerToQtMessage = std::variant<GraphChanged, ProtocolDiagnostic, AccountEvent, WorkerStopped>;
 
 struct Attachment final {
   std::string path;
@@ -111,6 +115,7 @@ enum class RuntimeActionKind : std::uint8_t {
     AssignProject,
     AssignSection,
     Filesystem,
+    Account,
 };
 
 struct RuntimeAction final {

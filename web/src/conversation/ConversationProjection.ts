@@ -61,8 +61,9 @@ function checkpointKind(section: TurnSection, card: VisibleCardData, opening: Vi
                 kind = "steering";
             }
         }
-        if (!kind || !scope.includes(kind)) {
-            kind = card === opening && scope.includes("turns") ? "turns" : undefined;
+        const included = scope.length ? scope : allCheckpointCategories;
+        if (!kind || !included.includes(kind)) {
+            kind = card === opening && included.includes("turns") ? "turns" : undefined;
         }
     }
     return kind;
@@ -95,7 +96,7 @@ export function checkpointNavigationTarget(sections: readonly TurnSection[], sco
     let position = sectionIndex < 0 ? -1 : sections[sectionIndex]!.cards.findIndex(card => stableKey(card.key) === anchor?.cardKey);
     const atStart = anchor !== undefined && (Math.abs(anchor.pixelOffset) <= 1 || (atBottom && anchor.pixelOffset >= 0));
     let result: VisibleCardData | undefined;
-    if (scope.length && (sectionIndex >= 0 || direction > 0)) {
+    if (sectionIndex >= 0 || direction > 0) {
         sectionIndex = Math.max(0, sectionIndex);
         position += direction > 0 ? 1 : direction < 0 && atStart ? -1 : 0;
         while (sectionIndex >= 0 && sectionIndex < sections.length && !result) {

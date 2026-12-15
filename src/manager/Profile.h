@@ -20,22 +20,30 @@ namespace codexui::manager {
         QString identityFile;
         QString workingDirectory;
         QMap<QString, QString> environment;
+        [[nodiscard]] QJsonObject toJson() const;
         [[nodiscard]] QString label() const;
         [[nodiscard]] QString key() const;
     };
 
+    [[nodiscard]] const QJsonObject& deploymentDefaults();
+    [[nodiscard]] QJsonObject transportChoices(bool provider);
+
     struct Endpoint {
         QString transport = QStringLiteral("unix");
-        QString host = QStringLiteral("127.0.0.1");
-        QString bindHost = QStringLiteral("127.0.0.1");
-        int port = 4500;
+        QString family, security, host, bindHost;
+        int port = 0;
         QString socketPath;
-        QString webSocketPath = QStringLiteral("/codex");
+        QString webSocketPath;
         QString certificate;
         QString privateKey;
         QString caCertificate;
         QString serverName;
         int channel = 1;
+        [[nodiscard]] QString instance() const;
+        void select(const QString& instance, bool provider = false);
+        [[nodiscard]] QString bindAddress() const {
+            return bindHost.isEmpty() ? host : bindHost;
+        }
     };
 
     struct Profile {
@@ -45,9 +53,7 @@ namespace codexui::manager {
         QString accent = QStringLiteral("blue");
         QString codexHome;
         QString uiExecutable = QStringLiteral("codex-ui");
-        QString bridgeExecutable = QStringLiteral("codex-bridge");
-        QString appServerExecutable = QStringLiteral("codex");
-        QString probeExecutable = QStringLiteral("codex-bridge-client");
+        QString bridgeExecutable, bridgeConfig, appServerExecutable, probeExecutable, probeConfig;
         Host bridge;
         Host appServer;
         Endpoint frontend;
@@ -64,6 +70,12 @@ namespace codexui::manager {
         [[nodiscard]] QJsonObject toJson() const;
         [[nodiscard]] static Profile fromJson(const QJsonObject& object);
         [[nodiscard]] QStringList errors(const QVector<Profile>& others = {}) const;
+        [[nodiscard]] const Host& appServerHost() const {
+            return provider.transport == "stdio" ? bridge : appServer;
+        }
+        [[nodiscard]] bool privateBridge() const {
+            return frontend.transport == "stdio";
+        }
         [[nodiscard]] QString browserUrl() const;
         [[nodiscard]] QString runtimeSocket() const;
         [[nodiscard]] QString settingsDirectory() const;
@@ -71,7 +83,6 @@ namespace codexui::manager {
     };
 
     [[nodiscard]] QStringList frontendTransports();
-    [[nodiscard]] QStringList providerTransports();
     [[nodiscard]] QStringList browserTransports();
     [[nodiscard]] QString transportLabel(const QString& transport);
     [[nodiscard]] QString ownershipLabel(Ownership ownership);
@@ -80,7 +91,9 @@ namespace codexui::manager {
 
     class ProfileStore {
     public:
+        static constexpr int Version = 2;
         explicit ProfileStore(QString filePath);
+        [[nodiscard]] static QVector<Profile> decode(const QJsonObject& document, QString* error);
         [[nodiscard]] QVector<Profile> load(QString* error) const;
         [[nodiscard]] bool save(const QVector<Profile>& profiles, QString* error) const;
         [[nodiscard]] QString filePath() const {

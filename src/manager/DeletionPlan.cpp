@@ -33,11 +33,11 @@ namespace codexui::manager {
     DeletionPlan DeletionPlan::forProfile(const Profile& p, const QVector<Profile>& others) {
         DeletionPlan result;
         result.profileId = p.id;
-        const Host host = p.provider.transport == "stdio" ? p.bridge : p.appServer;
+        const auto& host = p.appServerHost();
         QJsonArray shared;
         QJsonArray localHomes;
         for (const auto& other : others) {
-            const auto& otherHost = other.provider.transport == "stdio" ? other.bridge : other.appServer;
+            const auto& otherHost = other.appServerHost();
             if (other.id != p.id && host.key() == otherHost.key()) {
                 shared.append(other.codexHome);
             }
@@ -54,8 +54,8 @@ namespace codexui::manager {
         }
         result.targets = {{host, {{"path", p.codexHome}, {"profile", p.id}, {"kind", "home"}, {"others", shared}}},
                           {Host{}, {{"path", p.settingsDirectory()}, {"profile", p.id}, {"kind", "settings"}, {"others", localHomes}}}};
-        if (!p.errors().isEmpty()) {
-            result.error = p.errors().join('\n');
+        if (const auto errors = p.errors(); !errors.isEmpty()) {
+            result.error = errors.join('\n');
         } else if (host.ownership == Ownership::External && host.sshTarget.isEmpty()) {
             result.error =
                 "The app-server host is externally managed without an SSH target. Follow the manual instructions on its actual host.";

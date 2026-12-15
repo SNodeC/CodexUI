@@ -657,11 +657,9 @@ ChannelSendStatus WorkerLogic::resolveInteraction(const NodeRef &interaction) {
   return publish(updater_.resolveInteraction(interaction));
 }
 
-ChannelSendStatus WorkerLogic::failInteractionResponse(
-    const NodeRef &interaction, std::string error,
-    std::optional<Value::Object> authoredResponse) {
-  return publish(updater_.failInteractionResponse(interaction, std::move(error),
-                                                  std::move(authoredResponse)));
+ChannelSendStatus
+WorkerLogic::recordInteractionResponse(const NodeRef& interaction, std::string error, std::optional<Value::Object> authoredResponse) {
+    return publish(updater_.recordInteractionResponse(interaction, std::move(error), std::move(authoredResponse)));
 }
 
 PromptTransition
@@ -1438,7 +1436,7 @@ ChannelSendStatus WorkerLogic::acknowledgeUiDetached(NodeRef node) {
 
 ChannelSendStatus WorkerLogic::sendWorkerStopped(std::string reason) {
   WorkerStopped stopped{std::move(reason)};
-  return channels_.sendWorkerStopped(stopped);
+  return channels_.sendEvent(stopped);
 }
 
 ChannelSendStatus WorkerLogic::publish(GraphChange change) {
@@ -1478,12 +1476,14 @@ std::uint64_t WorkerLogic::resetProviderDerived(NodeGraph::WriteAccess &write,
   retained.insert(runtime.get());
   write.setField(runtime, "initialized", Value(false));
   for (const NodeRef &interaction : interactions) {
-    write.setStatus(interaction, NodeStatus::Failed);
-    write.setField(interaction, "recoveryOnly", Value(true));
-    write.setField(interaction, "error",
-                   Value(reason.empty()
-                             ? "The provider reset before the response was sent"
-                             : std::string(reason)));
+      const bool submitted = interactionSubmitted(*write.state(interaction));
+      write.setStatus(interaction, NodeStatus::Failed);
+      write.setField(interaction, "recoveryOnly", Value(true));
+      write.setField(interaction,
+                     "error",
+                     Value(submitted        ? "Provider changed. Response delivery is unknown."
+                           : reason.empty() ? "The provider reset before the response was sent"
+                                            : std::string(reason)));
   }
   std::unordered_map<const Node *, NodeRef> recoveryByFormerThread;
   std::vector<NodeRef> recoveryThreads;

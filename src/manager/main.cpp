@@ -32,10 +32,9 @@ int main(int argc, char* argv[]) {
     app.setApplicationDisplayName("CodexManager");
     app.setApplicationVersion("1.0.0");
     app.setQuitOnLastWindowClosed(false);
-    const QString defaultFile = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/profiles.json";
+    const QString defaultFile = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/profiles-v2.json";
     const auto options = codexui::manager::initializeManager(argc, argv, defaultFile.toStdString(), CODEXMANAGER_WEB_ROOT);
     const auto path = QString::fromStdString(options.profiles);
-    QDir().mkpath(QFileInfo(path).absolutePath());
     QLockFile lock(path + ".lock");
     int result = 1;
     if (options.configurationOnly) {
@@ -43,6 +42,8 @@ int main(int argc, char* argv[]) {
         web.start();
         static_cast<void>(web.wait());
         result = 0;
+    } else if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
+        QMessageBox::critical(nullptr, "CodexManager", "Cannot create the profile store directory.");
     } else if (!lock.tryLock(0)) {
         QMessageBox::information(
             nullptr,
@@ -60,10 +61,11 @@ int main(int argc, char* argv[]) {
             while (processed < codexui::manager::ManagerWebServer::Capacity && web.take(request)) {
                 ++processed;
                 const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object();
-                const auto reply = manager.request(QString::fromStdString(request.action), body);
-                web.reply({request.id,
-                           reply.contains("error") && !reply.value("error").toString().isEmpty() ? 409 : 200,
-                           QJsonDocument(reply).toJson(QJsonDocument::Compact).toStdString()});
+                manager.dispatch(QString::fromStdString(request.action), body, [&web, id = request.id](const QJsonObject& reply) {
+                    web.reply({id,
+                               reply.value("error").toString().isEmpty() ? 200 : 409,
+                               QJsonDocument(reply).toJson(QJsonDocument::Compact).toStdString()});
+                });
             }
             std::string settings;
             while (web.configuration(settings)) {

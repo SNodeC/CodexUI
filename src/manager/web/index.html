@@ -79,10 +79,10 @@
      Sign-in method
      <select id="method">
       <option value="chatgptDeviceCode">
-       ChatGPT &middot; device code (local or remote)
+       ChatGPT &middot; device code
       </option>
       <option value="chatgpt">
-       ChatGPT &middot; callback on app-server host
+       ChatGPT &middot; browser
       </option>
       <option value="apiKey">
        OpenAI API key
@@ -153,6 +153,7 @@
    <form id="profile-form">
     <div id="fields">
     </div>
+    <button id="check-tools" type="button">Check installed transports</button>
     <p id="edit-error" role="alert">
     </p>
     <button class="primary" type="submit">

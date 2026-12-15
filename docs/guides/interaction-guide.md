@@ -16,6 +16,19 @@ Start with the [native or browser first run](../../README.md#first-run). This pa
 - **Read long conversations:** scrolling away from the bottom pauses follow-tail; return to the bottom to resume. Load 80 reveals more retained activity without replacing the conversation. See [Conversation scrolling](#conversation-scrolling).
 - **Inspect changes and activity:** use Plan, Agents, Changes and the per-thread inspectors; visibility switches hide presentation, not provider history. See [Inspector and Info presentation](#inspector-and-info-presentation).
 
+### Finding checkpoints
+
+Use the six buttons below the workspace and token count to filter checkpoints.
+With no buttons selected, **All checkpoints** includes every visible category.
+Click **✓ Final answers** to jump between final answers. Add **⚑ Turn openings**
+to include the start of each turn too. Deselect the last active button or
+select all six to return to **All checkpoints** with every button unchecked.
+
+The arrows and dropdown use the same filter. Open the dropdown to jump directly
+to a loaded checkpoint. Filtering leaves the conversation cards, **First turn**
+and **Latest output** unchanged. In a narrow pane the controls wrap onto
+separate lines.
+
 ## Known limitations
 
 - Approval dialogs check bounded transport shape and reject unsafe context. Standard MCP form responses are validated against their requested schemas; unconstrained `openai/form` requests retain their JSON editor, and file-change stale-revision gating remains outside this dialog. Agent approval/sandbox policy remains separate; see the [approval boundary record](../architecture/remediation/findings-ledger/findings-and-crosswalk.md#unresolved-evidence-questions-and-approval-gates).
@@ -82,6 +95,11 @@ Expanded native project cards start with up to eight content rows and scroll ind
 ## Thread identity and prompt routing
 
 - The selected thread is identified by its stable app-server thread ID.
+- Hover over a thread in the sidebar to see its full **Thread ID** alongside
+  its timestamps. Right-click the row and choose **Copy thread ID**. In the
+  browser you can also open the row’s **…** menu. Hover over the action to
+  preview the ID. Copying leaves the active conversation unchanged. Local
+  drafts and recovery rows have no server ID to copy.
 - The Conversation heading reports `Last activity` from one monotonic
   effective activity timestamp. After hydration it starts at the greater of the
   app-server's `updatedAt` and optional `recencyAt`. During the live session,
@@ -239,10 +257,16 @@ At authoritative materialization, the retained outer You card uses the canonical
 
 The composer is cleared immediately after local admission and remains enabled.
 Users may enter additional prompts while earlier prompts await acknowledgment.
-Unsubmitted composer text and attachments form one shared local draft: ordinary
-thread navigation retains them, and submission sends them to the thread that is
-visibly selected at that moment. Explicit new-thread creation still starts with
-a deliberately cleared composer.
+The native composer keeps drafts by server and conversation. Switching threads
+saves the text and keeps attachments for that session. After a restart, the
+same profile can restore text on the same connection. Changing the display
+label or an unused transport leaves that connection unchanged. Choosing a
+different endpoint or private bridge command selects a separate draft.
+Previously saved keys are left untouched. There is no automatic conversion.
+
+Starting a new conversation opens an empty composer. A rejected submission
+keeps the text. Retiring a thread or replacing its provider can retire the
+associated draft.
 
 The native prompt editor accepts clipboard images and local files through Paste
 or drag/drop. These inputs share the file picker's validation, duplicate handling,
@@ -600,6 +624,19 @@ spinner contract is defined yet.
 **Connection** opens **Bridge connection**. Choose a compiled transport, then enter **Socket path** for Unix or the host/port for a network transport (plus **WebSocket path** when applicable). **Apply and connect** updates the current UI session; command-line/SNode.C settings supply startup defaults. Cancelling the dialog does not apply changes. TLS certificate/verification settings remain part of the effective SNode.C configuration.
 
 For startup options, run `codex-ui --help=expanded`; inspect the application’s `codex-ui` section for `--bridge-websocket-endpoint` and `--bridge-maximum-frame-bytes`, and the selected instance for `remote`, `tls`, `connection` or `socket` options. `codex-ui -s` prints the effective configuration/template. Use `--write-config /path/to/private/codex-ui.conf` to write and exit, then `--config-file /path/to/private/codex-ui.conf` to load it as the same user; this explicit path avoids depending on a guessed per-distribution default location.
+
+To let CodexUI start and own a private bridge, disable the default Unix client and enable exactly one stdio client. The bridge must run in the foreground with its stdio frontend enabled. This invocation uses native options throughout.
+
+```sh
+codex-ui --config-file /dev/null \
+    codex-ui-unix --disabled=true \
+    codex-ui-stdio --disabled=false remote \
+        --exec 'codex-bridge --config-file /dev/null --daemonize=false codex-bridge --disabled=true codex-bridge-stdio --disabled=false'
+```
+
+With those bridge settings saved in a native configuration file, the last option can instead be `--exec '"/opt/Codex Suite/codex-bridge" --config-file "/path with spaces/bridge.conf"'`. The shell passes one command string to SNode.C. SNode.C splits the quoted arguments and executes the program directly. Shell variables, globs and pipelines have no special meaning in that program invocation. Treat the configuration as executable input. Keep credentials out of the command and configuration inspection output.
+
+**Private bridge (stdio)** appears in **Connection** when the native `remote --exec` command is configured. The dialog uses that command without displaying it. Disconnecting, switching transports or closing CodexUI stops the owned child. Reconnecting waits for the previous child to be reaped. The `remote --term-timeout` and `--kill-timeout` options each default to two seconds, first from stop to SIGTERM and then from SIGTERM to SIGKILL. A bridge connected to an independent app-server leaves that service running. A separate controller needs a listening bridge endpoint.
 
 The default Unix endpoint matches the bridge's private runtime socket: valid private `XDG_RUNTIME_DIR` plus `/codex-bridge.sock`, or `/tmp/codex-bridge-<uid>/codex-bridge.sock`. Run bridge and UI as the same user. A missing socket or unavailable provider is not controller denial: check transport connection and provider readiness separately.
 

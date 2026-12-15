@@ -58,17 +58,18 @@ h1, h2, h3, p { margin: 0; }
 .thread-row-wrap:hover .thread-menu-trigger, .thread-row-wrap:focus-within .thread-menu-trigger, .thread-menu-trigger[aria-expanded="true"] { visibility: visible; }
 .thread-menu-trigger:hover, .thread-menu-trigger:focus-visible { background: var(--thread-menu-hover-surface); }
 .thread-context-menu { position: fixed; z-index: 45; display: grid; min-width: 150px; padding: 5px; border: 1px solid var(--thread-menu-border); border-radius: 8px; background: var(--panel); }
-.thread-context-menu button { border: 0; border-radius: 5px; padding: 7px 9px; background: transparent; text-align: left; font-size: 11px; cursor: pointer; }
+.thread-context-menu button { width: 100%; border: 0; border-radius: 5px; padding: 7px 9px; background: transparent; text-align: left; font-size: 11px; cursor: pointer; }
 .thread-context-menu button:hover, .thread-context-menu button:focus-visible { background: var(--menu-item-hover-surface); }
 .thread-context-menu > hr { margin: 4px 8px; border: 0; border-top: 1px solid var(--divider); }
+.thread-context-menu .card-copy-overlay { right: 4px; }
 .thread-context-menu .danger { color: var(--destructive-text); }
 @media (hover: none) { .thread-menu-trigger { visibility: visible; } }
 .conversation-pane { --composer-overlay-height: 340px; position: relative; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--conversation-surface); }
 .conversation-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 10px; margin: 14px 10px 0; padding: 0 14px 8px; border-bottom: 1px solid var(--divider); }
 .conversation-lockup { grid-column: 1 / -1; grid-row: 2; display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 10px; border-top: 1px solid var(--divider); padding-top: 8px; }
-.thread-heading-context { grid-column: 1 / -1; display: flex; align-items: center; min-width: 0; gap: 8px; }
+.thread-heading-context, .checkpoint-controls { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; min-width: 0; gap: 8px; }
 .thread-workspace { grid-column: 1; min-width: 0; max-width: 300px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 0; background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; }
-.thread-workspace-copy { flex: none; width: 24px; height: 24px; padding: 3px; border: 0; background: transparent; color: var(--text-secondary); }
+.thread-workspace-copy { margin-left: 8px; flex: none; width: 24px; height: 24px; padding: 3px; border: 0; background: transparent; color: var(--text-secondary); }
 .thread-workspace-copy svg { width: 16px; height: 16px; }
 .conversation-heading h1 { min-width: 1em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0; font-size: 16px; font-weight: 600; }
 .conversation-heading p { grid-column: 1 / -1; min-width: 0; margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
@@ -80,17 +81,19 @@ h1, h2, h3, p { margin: 0; }
 .responsive-pane-button { display: flex; align-items: center; gap: 5px; height: 28px; border: 1px solid var(--pane-toggle-border); border-radius: 7px; padding: 0 8px; background: var(--raised-surface); color: var(--text-detail); font-size: 10px; font-weight: 700; cursor: pointer; }
 .responsive-pane-button:hover { border-color: var(--pane-toggle-hover-border); background: var(--pane-toggle-hover-surface); }
 .conversation-view-controls { grid-column: 2; grid-row: 1; display: flex; justify-content: flex-end; gap: 0; }
-:is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button { position: relative; display: grid; place-items: center; width: 28px; height: 24px; border: 1px solid var(--divider); border-radius: 7px; padding: 0; background: var(--panel); color: var(--text-secondary); cursor: pointer; }
-:is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-:is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button::after { content: attr(data-tooltip); position: absolute; z-index: 20; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); pointer-events: none; opacity: 0; white-space: nowrap; padding: 5px 8px; border: 1px solid var(--tooltip-border); border-radius: 6px; background: var(--tooltip-surface); color: var(--on-accent); font-size: 10px; line-height: 1.3; transition: opacity 80ms ease-out; }
-:is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button:last-child::after { right: 0; left: auto; transform: none; }
-:is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button:hover::after, :is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button:focus-visible::after { opacity: 1; }
-:is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button:hover { background: var(--control-hover-surface); border-color: var(--control-hover-border); }
-:is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button:is(.active, [aria-pressed="true"]) { background: var(--presentation-selected-surface); border-color: var(--presentation-selected-border); color: var(--text-strong); }
-.turn-navigation { display: flex; flex: none; align-items: center; margin-left: auto; }
-.turn-navigation > button[aria-label^="First turn;"] { margin-left: 8px; }
-.turn-outline > button { width: max-content; min-width: 140px; padding-inline: 8px; }
-.checkpoint-categories { display: flex; flex-wrap: wrap; gap: 4px; }
+:is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button { position: relative; display: grid; place-items: center; width: 28px; height: 24px; border: 1px solid var(--divider); border-radius: 7px; padding: 0; background: var(--panel); color: var(--text-secondary); cursor: pointer; }
+:is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+:is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button::after { content: attr(data-tooltip); position: absolute; z-index: 20; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); pointer-events: none; opacity: 0; white-space: nowrap; padding: 5px 8px; border: 1px solid var(--tooltip-border); border-radius: 6px; background: var(--tooltip-surface); color: var(--on-accent); font-size: 10px; line-height: 1.3; transition: opacity 80ms ease-out; }
+:is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button:is(:last-child, .conversation-latest)::after { right: 0; left: auto; transform: none; }
+:is(.checkpoint-categories, .turn-navigation) > button:first-child::after { left: 0; transform: none; }
+:is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button:hover::after, :is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button:focus-visible::after { opacity: 1; }
+:is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button:hover { background: var(--control-hover-surface); border-color: var(--control-hover-border); }
+:is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button:is(.active, [aria-pressed="true"]) { background: var(--presentation-selected-surface); border-color: var(--presentation-selected-border); color: var(--text-strong); }
+.checkpoint-controls, .turn-navigation, .checkpoint-categories { display: flex; flex-wrap: wrap; row-gap: 4px; }
+.turn-navigation { align-items: center; justify-content: flex-end; margin-left: auto; }
+.thread-endpoints { display: flex; align-items: center; margin-left: 8px; }
+.turn-outline > button { width: max(140px, 11em); white-space: nowrap; }
+.checkpoint-categories { column-gap: 4px; }
 .turn-outline .menu-popover { width: min(380px, calc(100vw - 24px)); max-height: 60dvh; overscroll-behavior: contain; }
 .turn-outline .menu-popover > button { display: block; width: 100%; height: auto; min-height: 32px; padding: 7px 9px; border: 0; border-radius: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: var(--panel); color: var(--text-secondary); cursor: pointer; }
 .turn-outline .menu-popover:popover-open { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); column-gap: 8px; }
@@ -101,10 +104,6 @@ h1, h2, h3, p { margin: 0; }
 .turn-outline .menu-popover > button:hover { background: var(--menu-item-hover-surface); }
 .turn-outline .menu-popover > button[aria-current] { background: var(--presentation-selected-surface); color: var(--text-strong); }
 .turn-outline-count { padding: 4px 9px 8px; color: var(--text-secondary); font-size: 12px; }
-@media (max-width: 520px) {
-    .conversation-view-controls, .thread-heading-context { justify-content: flex-start; min-width: 0; overflow-x: auto; scroll-padding-inline: 44px; scrollbar-width: none; }
-    .conversation-view-controls > button, .thread-heading-context > button, .conversation-state { flex: none; }
-}
 .conversation-scroll { position: relative; overflow: auto; padding: 8px 24px calc(var(--composer-overlay-height) + 8px); }
 .conversation-scroll::-webkit-scrollbar-track { margin-block-end: calc(var(--composer-overlay-height) + 8px); }
 .conversation-loading-surface { position: absolute; z-index: 3; inset: 0 0 var(--composer-overlay-height); display: grid; place-items: center; background: var(--conversation-surface); }
@@ -157,8 +156,8 @@ h1, h2, h3, p { margin: 0; }
 .empty-state { display: grid; place-items: center; align-content: center; height: 100%; min-height: 240px; color: var(--text-secondary); gap: 12px; }
 .empty-state h3 { font-size: 14px; font-weight: 550; }
 .load-more { display: block; margin: 0 auto 16px; }
-.composer-dock { position: absolute; z-index: 4; right: 24px; bottom: 24px; left: 24px; padding: 8px 10px 0; border-top: 1px solid var(--divider); background: var(--conversation-surface); }
-.composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; column-gap: 8px; row-gap: 6px; padding: 8px 10px; border: 1px solid var(--composer-border); background: var(--panel); border-radius: 10px; overflow: hidden; }
+.composer-dock { position: absolute; grid-row: 2; display: flex; flex-direction: column; max-height: max(50%, 100% - 80px); overflow-y: auto; z-index: 4; right: 24px; bottom: 24px; left: 24px; padding: 8px 10px 0; border-top: 1px solid var(--divider); background: var(--conversation-surface); }
+.composer { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; column-gap: 8px; row-gap: 6px; padding: 8px 10px; border: 1px solid var(--composer-border); background: var(--panel); border-radius: 10px; overflow: hidden; }
 .composer:focus-within { border-color: var(--composer-focus-border); }
 .composer textarea:focus-visible { outline: 0; }.composer textarea { display: block; width: 100%; min-width: 0; min-height: 32px; resize: none; overscroll-behavior: contain; border: 0; outline: 0; padding: 3px 2px; background: transparent; color: var(--composer-text); font-size: 12px; line-height: 17px; }
 .composer-attachments { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
@@ -169,7 +168,7 @@ h1, h2, h3, p { margin: 0; }
 .send-button { background: var(--primary-action); color: var(--on-accent); }.send-button:hover { background: var(--primary-action-hover); }.send-button:active { background: var(--primary-action-pressed); }
 .send-button:where(.steer) { background: var(--steer-action); color: var(--on-accent); }.send-button:where(.steer):hover { background: var(--steer-action-hover); }.send-button:where(.steer):active { background: var(--steer-action-pressed); }
 .stop-button { color: var(--on-accent); background: var(--stop-action-surface); }.stop-button:hover { background: var(--destructive-action-hover); }.stop-button:active { background: var(--destructive-action-pressed); }
-.settings-panel { margin-bottom: 8px; padding: 8px 10px; background: var(--panel); border-top: 1px solid var(--divider); }
+.settings-panel { min-height: 80px; overflow-y: auto; margin-bottom: 8px; padding: 8px 10px; background: var(--panel); border-top: 1px solid var(--divider); }
 
 .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .settings-grid label, .additional-setting { min-width: 0; display: flex; flex-direction: column; gap: 4px; color: var(--text-secondary); font-size: 10.667px; }.settings-grid select, .settings-grid input { min-width: 0; width: 100%; height: 32px; border: 1px solid var(--input-border); border-radius: 7px; background: var(--panel); color: var(--input-text); padding: 3px 10px; font-size: 10.667px; }
@@ -267,7 +266,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (pointer: coarse) {
     .card-meta { --card-control-width: 44px; }
     .tree-toggle, .thread-row, .thread-menu-trigger, .group-disclosure, .group-menu-trigger, .responsive-pane-button, .drawer-close,
-    :is(.conversation-view-controls, .turn-navigation, .turn-outline, .checkpoint-categories) > button, .thread-workspace-copy, .card-meta button, .send-button, .stop-button { min-width: 44px; min-height: 44px; }
+    :is(.conversation-view-controls, .turn-navigation, .thread-endpoints, .turn-outline, .checkpoint-categories) > button, .thread-workspace-copy, .card-meta button, .send-button, .stop-button { min-width: 44px; min-height: 44px; }
     .thread-sort select, .connection-control input, .connection-control button,
     .settings-grid select, .settings-grid input, .request-button, .connection-menu > button, .thread-browser-menu > button, .additional-settings > button, .token-usage > button { min-height: 44px; }
 }

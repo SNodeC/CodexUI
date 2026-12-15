@@ -121,8 +121,7 @@ public:
   [[nodiscard]] ChannelSendStatus
   resolveInteraction(const NodeRef &interaction);
   [[nodiscard]] ChannelSendStatus
-  failInteractionResponse(const NodeRef &interaction, std::string error,
-                          std::optional<Value::Object> authoredResponse = {});
+  recordInteractionResponse(const NodeRef& interaction, std::string error, std::optional<Value::Object> authoredResponse = {});
 
   // RuntimeAction::CreateThread uses the explicit payload shape
   // {threadStart: Object, turnStart: Object, requestedName: String}.

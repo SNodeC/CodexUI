@@ -22,6 +22,7 @@
 #include <core/timer/Timer.h>
 #include <net/in/stream/legacy/SocketClient.h>
 #include <net/in6/stream/legacy/SocketClient.h>
+#include <net/stdio/stream/Client.h>
 #include <net/un/stream/legacy/SocketClient.h>
 #if defined(CODEXUI_CODEX_FRONTEND_TLS)
 #include <net/in/stream/tls/SocketClient.h>
@@ -40,6 +41,8 @@
 #include "codex/nodegraph/ThreadChannels.h"
 #include "codex/nodegraph/Value.h"
 
+#include <QByteArray>
+#include <QCryptographicHash>
 #include <ai/openai/codex/protocol/Envelope.h>
 #include <ai/openai/codex/protocol/generated/ProtocolTypes.h>
 #include <algorithm>
@@ -52,6 +55,7 @@
 #include <cstdint>
 #include <deque>
 #include <initializer_list>
+#include <iostream>
 #include <map>
 #include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
@@ -60,6 +64,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <sys/wait.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -325,6 +330,8 @@ std::string_view
 runtimeActionDiagnosticSubject(nodegraph::RuntimeActionKind kind) {
   using enum nodegraph::RuntimeActionKind;
   switch (kind) {
+      case Account:
+          return "account/request";
       case Filesystem:
           return "fs/request";
       case RefreshThreads:
@@ -756,7 +763,7 @@ private:
     pending_.clear();
     const std::size_t delivered = diagnostic.diagnosticBatch.size();
     const nodegraph::ChannelSendStatus status =
-        channels.sendProtocolDiagnostic(diagnostic);
+        channels.sendEvent(diagnostic);
     if (status == nodegraph::ChannelSendStatus::QueueFull) {
       dropped_ += delivered;
       return;
@@ -867,23 +874,21 @@ void applyBridgeState(nodegraph::WorkerLogic &logic,
                       const codex::frontend::CodexBridge &sdk,
                       const nlohmann::json &message) {
   const std::string kind = jsonString(message, "kind");
-  if (kind != "bridge.connection" && kind != "bridge.controller" &&
-      kind != "bridge.provider")
-    return;
-
-  const std::string connectionId = sdk.connectionId().value_or("");
-  const std::string controllerId = sdk.controllerConnectionId().value_or("");
-  const std::string role =
-      sdk.role() ? std::string(codex::protocol::toString(*sdk.role())) : "";
-  std::optional<std::string> providerState;
-  std::string detail;
-  if (kind == "bridge.provider") {
-    providerState = jsonString(message, "state");
-    detail = jsonString(message, "reason");
+  if (kind == "bridge.diagnostic" && jsonString(message, "code").starts_with("controller-")) {
+      static_cast<void>(logic.showNotice(safeProtocolErrorText(jsonString(message, "message"))));
+  } else if (kind == "bridge.connection" || kind == "bridge.controller" || kind == "bridge.provider") {
+      const auto role = sdk.role() ? std::string(codex::protocol::toString(*sdk.role())) : "";
+      std::optional<std::string> providerState;
+      if (kind == "bridge.provider") {
+          providerState = jsonString(message, "state");
+      }
+      static_cast<void>(logic.bridgeState(sdk.connectionId().value_or(""),
+                                          role,
+                                          sdk.controllerConnectionId().value_or(""),
+                                          sdk.providerGeneration(),
+                                          std::move(providerState),
+                                          jsonString(message, "reason")));
   }
-  static_cast<void>(logic.bridgeState(
-      connectionId, role, controllerId, sdk.providerGeneration(),
-      std::move(providerState), std::move(detail)));
 }
 
 template <typename Client>
@@ -1077,23 +1082,11 @@ int runClientRuntime(Configuration &configuration, nodegraph::NodeGraph &graph,
   const std::size_t maximumFrameBytes = configuration.maximumFrameBytes();
   nodegraph::WorkerLogic workerLogic(graph, channels);
 
-  using ServerRequestParams = std::variant<
-      codex::generated::server_requests::CommandExecutionRequestApproval::
-          Params,
-      codex::generated::server_requests::FileChangeRequestApproval::Params,
-      codex::generated::server_requests::ToolRequestUserInput::Params,
-      codex::generated::server_requests::McpServerElicitationRequest::Params,
-      codex::generated::server_requests::PermissionsRequestApproval::Params,
-      codex::generated::server_requests::DynamicToolCall::Params,
-      codex::generated::server_requests::ChatgptAuthTokensRefresh::Params,
-      codex::generated::server_requests::AttestationGenerate::Params,
-      codex::generated::server_requests::ApplyPatchApproval::Params,
-      codex::generated::server_requests::ExecCommandApproval::Params>;
   struct PendingServerRequest final {
     nodegraph::ProtocolRequestId requestId;
     nodegraph::WorkerGenerations generations;
     std::string method;
-    ServerRequestParams request;
+    std::function<bool(const PendingRequestResponse&)> respond;
   };
 
   std::unordered_map<nodegraph::NodeRef, PendingServerRequest>
@@ -1202,51 +1195,95 @@ int runClientRuntime(Configuration &configuration, nodegraph::NodeGraph &graph,
   std::function<void(std::string)> refreshRevertedHistory;
   std::function<void(std::string)> resumeAfterClose;
 
+  const auto publishTransportEvent = [&channels, &clearTransientState, &protocolDiagnostics, &workerLogic](std::string state,
+                                                                                                           std::string detail = {}) {
+      if (state != "runtime-started") {
+          clearTransientState();
+      }
+      const std::string diagnosticState = state;
+      const std::string diagnosticDetail = detail;
+      static_cast<void>(workerLogic.transportEvent(std::move(state), std::move(detail)));
+      protocolDiagnostics.setGenerations(workerLogic.generations());
+      protocolDiagnostics.observeLifecycle(diagnosticState, diagnosticDetail, channels);
+  };
+
+  std::string selectedTransport;
   std::string expectedDisconnectReason;
   bool desiredConnected = connectBridge;
-  client::ClientConnection connection(
-      sdk,
-      client::ClientConnectionCallbacks{
-          .onConnected =
-              [&channels, &clearTransientState, &protocolDiagnostics,
-               &workerLogic] {
-                clearTransientState();
-                static_cast<void>(workerLogic.transportEvent("connected"));
-                protocolDiagnostics.setGenerations(workerLogic.generations());
-                protocolDiagnostics.observeLifecycle("connected", {}, channels);
-              },
-          .onDisconnected =
-              [&channels, &clearTransientState, &expectedDisconnectReason,
-               &desiredConnected, &protocolDiagnostics, &workerLogic] {
-                clearTransientState();
-                std::string reason =
-                    std::exchange(expectedDisconnectReason, {});
-                const std::string state =
-                    desiredConnected ? "retrying" : "disconnected";
-                static_cast<void>(workerLogic.transportEvent(state, reason));
-                protocolDiagnostics.setGenerations(workerLogic.generations());
-                protocolDiagnostics.observeLifecycle(state, reason, channels);
-              },
-          .onFailure =
-              [&channels, &clearTransientState, &protocolDiagnostics,
-               &workerLogic](std::string reason) {
-                clearTransientState();
-                const std::string diagnosticReason = reason;
-                static_cast<void>(
-                    workerLogic.transportEvent("failure", std::move(reason)));
-                protocolDiagnostics.setGenerations(workerLogic.generations());
-                protocolDiagnostics.observeLifecycle(
-                    "failure", diagnosticReason, channels);
-              }});
+  bool transitionPending = false;
+  client::ClientConnection connection(sdk,
+                                      client::ClientConnectionCallbacks{.onConnected =
+                                                                            [&] {
+                                                                                publishTransportEvent("connected");
+                                                                            },
+                                                                        .onDisconnected =
+                                                                            [&] {
+                                                                                if (selectedTransport == "stdio" && !transitionPending) {
+                                                                                    desiredConnected = false;
+                                                                                }
+                                                                                publishTransportEvent(
+                                                                                    desiredConnected ? "retrying" : "disconnected",
+                                                                                    std::exchange(expectedDisconnectReason, {}));
+                                                                            },
+                                                                        .onFailure =
+                                                                            [&](std::string reason) {
+                                                                                publishTransportEvent("failure", std::move(reason));
+                                                                            }});
 
-  sdk.onRawJson([&channels, &protocolDiagnostics,
+  const auto accountEvent = [&channels](nlohmann::json payload) {
+      nodegraph::AccountEvent event{nlohmann::json{{"kind", "appserver"}, {"payload", std::move(payload)}}.dump() + '\n'};
+      if (event.line.size() > 65536) {
+          event = {};
+      }
+      static_cast<void>(channels.sendEvent(event));
+  };
+  sdk.onRawJson([&channels, &protocolDiagnostics, &accountEvent, &selectedTransport,
                  &workerLogic](codex::protocol::AppServerDirection direction,
                                const nlohmann::json &message) {
     // Observe the already-decoded envelope once and immediately reduce it to
-    // bounded metadata. No raw payload crosses to Qt or survives this call.
+    // bounded metadata. Account replies go only to the manager mailbox event.
     protocolDiagnostics.observe(direction, message, channels);
     const std::optional<std::string> method =
         codex::protocol::jsonRpcMethod(message);
+    if (selectedTransport == "stdio" && direction == codex::protocol::AppServerDirection::FromAppServer) {
+        const auto id = jsonString(message, "id");
+        if (!method && id.starts_with("manager-account-")) {
+            nlohmann::json response{{"id", id}};
+            if (message.contains("error")) {
+                response["error"]["code"] = message.at("error").value("code", -1);
+            } else {
+                const auto& result = message.at("result");
+                if (result.contains("account") && result.at("account").is_object()) {
+                    for (const auto* field : {"type", "email", "planType"}) {
+                        if (result.at("account").contains(field)) {
+                            response["result"]["account"][field] = jsonString(result.at("account"), field);
+                        }
+                    }
+                }
+                for (const auto* key : {"requiresOpenaiAuth", "type", "loginId", "authUrl", "verificationUrl", "userCode"}) {
+                    if (result.contains(key)) {
+                        response["result"][key] = result.at(key);
+                    }
+                }
+            }
+            accountEvent(std::move(response));
+        } else if (method == "account/updated" || method == "account/login/completed") {
+            const auto& params = message.at("params");
+            accountEvent({{"method", *method},
+                          {"params", {{"loginId", jsonString(params, "loginId")}, {"success", params.value("success", false)}}}});
+        } else if (method == "error" && message.contains(nlohmann::json::json_pointer("/params/error/codexErrorInfo"))) {
+            const auto& info = message.at(nlohmann::json::json_pointer("/params/error/codexErrorInfo"));
+            nlohmann::json status;
+            for (const auto& value : info) {
+                if (value.is_object() && value.contains("httpStatusCode")) {
+                    status["response"]["httpStatusCode"] = value.at("httpStatusCode");
+                }
+            }
+            if (info.is_string() || !status.empty()) {
+                accountEvent({{"method", "error"}, {"params", {{"error", {{"codexErrorInfo", info.is_string() ? info : status}}}}}});
+            }
+        }
+    }
     if (!method)
       return;
 
@@ -1293,53 +1330,62 @@ int runClientRuntime(Configuration &configuration, nodegraph::NodeGraph &graph,
         {},
         {}}));
   });
-  sdk.onBridgeEvent([&channels, &clearTransientState, &hydrateProvider,
-                     &protocolDiagnostics, &workerLogic,
-                     &sdk](const nlohmann::json &message) {
-    const std::uint64_t before = workerLogic.generations().provider;
-    const std::string kind = jsonString(message, "kind");
-    applyBridgeState(workerLogic, sdk, message);
-    const auto after = workerLogic.generations();
-    protocolDiagnostics.setGenerations(after);
-    protocolDiagnostics.observeBridge(message, channels);
-    if (after.provider != before)
-      clearTransientState();
-    if (kind == "bridge.provider" && sdk.providerReady() && hydrateProvider)
-      hydrateProvider();
+  const auto pendingInteraction = [&](const nlohmann::json& details) {
+      const auto id = requestIdMember(details, "requestId");
+      const auto found = std::ranges::find_if(pendingServerRequests, [&](const auto& entry) {
+          return entry.second.requestId == id;
+      });
+      return found == pendingServerRequests.end() ? nodegraph::NodeRef{} : found->first;
+  };
+  sdk.onBridgeEvent([&channels, &clearTransientState, &hydrateProvider, &pendingInteraction, &protocolDiagnostics, &workerLogic, &sdk](
+                        const nlohmann::json& message) {
+      const std::uint64_t before = workerLogic.generations().provider;
+      const std::string kind = jsonString(message, "kind");
+      applyBridgeState(workerLogic, sdk, message);
+      const auto after = workerLogic.generations();
+      protocolDiagnostics.setGenerations(after);
+      protocolDiagnostics.observeBridge(message, channels);
+      if (after.provider != before) {
+          clearTransientState();
+      } else if (kind == "bridge.diagnostic" && jsonString(message, "code") == "frontend-message-rejected") {
+          const auto details = message.find("details");
+          if (details != message.end() && details->is_object() && details->value("errorCode", 0) == -32005) {
+              if (const auto node = pendingInteraction(*details)) {
+                  static_cast<void>(workerLogic.recordInteractionResponse(node, "Bridge refused the response. Review and retry."));
+              }
+          }
+      }
+      if (kind == "bridge.provider" && sdk.providerReady() && hydrateProvider) {
+          hydrateProvider();
+      }
   });
 
   const auto registerServerRequest = [&]<typename Operation>() {
-    sdk.onServerRequest<Operation>([&pendingServerRequests, &workerLogic](
-                                       typename Operation::Params &request) {
-      const auto requestId = decodedRequestId(request.jsonRpcId());
-      if (!requestId)
-        return;
-      for (auto entry = pendingServerRequests.begin();
-           entry != pendingServerRequests.end();) {
-        if (entry->second.requestId == *requestId)
-          entry = pendingServerRequests.erase(entry);
-        else
-          ++entry;
-      }
-      nodegraph::WorkerApplyResult applied =
-          workerLogic.applyDetailed(nodegraph::DecodedMessage{
-              nodegraph::DecodedMessageKind::ServerRequest,
-              std::string(Operation::method),
-              requestId,
-              decodedObject(request.getPayload()),
-              {},
-              threadActivityAt(Operation::method),
-              {},
-              {},
-              {}});
-      if (!applied.primary)
-        return;
-      pendingServerRequests.emplace(
-          applied.primary,
-          PendingServerRequest{*requestId, workerLogic.generations(),
-                               std::string(Operation::method),
-                               ServerRequestParams(request)});
-    });
+      sdk.onServerRequest<Operation>([&](typename Operation::Params& request) {
+          if (const auto id = decodedRequestId(request.jsonRpcId())) {
+              std::erase_if(pendingServerRequests, [&](const auto& entry) {
+                  return entry.second.requestId == *id;
+              });
+              const auto applied = workerLogic.applyDetailed(nodegraph::DecodedMessage{nodegraph::DecodedMessageKind::ServerRequest,
+                                                                                       std::string(Operation::method),
+                                                                                       id,
+                                                                                       decodedObject(request.getPayload()),
+                                                                                       {},
+                                                                                       threadActivityAt(Operation::method),
+                                                                                       {},
+                                                                                       {},
+                                                                                       {}});
+              if (applied.primary) {
+                  pendingServerRequests.emplace(applied.primary,
+                                                PendingServerRequest{*id,
+                                                                     workerLogic.generations(),
+                                                                     std::string(Operation::method),
+                                                                     [&sdk, request](const PendingRequestResponse& response) {
+                                                                         return respondToPendingRequest<Operation>(sdk, request, response);
+                                                                     }});
+              }
+          }
+      });
   };
 
   using namespace codex::generated::server_requests;
@@ -1356,54 +1402,44 @@ int runClientRuntime(Configuration &configuration, nodegraph::NodeGraph &graph,
 
 #define CODEXUI_REGISTER_SERVER_NOTIFICATION(OperationName, methodName)                                                                    \
 sdk.on##OperationName([&](codex::generated::server_notifications::OperationName::Params& notification) {                                   \
-    nodegraph::NodeRef expected;                                                                                                           \
-    const bool resolved = std::string_view(codex::generated::server_notifications::OperationName::method) == "serverRequest/resolved";     \
-    if (resolved) {                                                                                                                        \
-        const auto id = requestIdMember(notification.getPayload(), "requestId");                                                           \
-        if (id) {                                                                                                                          \
-            for (const auto& [node, pending] : pendingServerRequests) {                                                                    \
-                if (pending.requestId == *id && pending.generations == workerLogic.generations()) {                                        \
-                    expected = node;                                                                                                       \
-                    break;                                                                                                                 \
-                }                                                                                                                          \
+    constexpr bool resolved = std::string_view(codex::generated::server_notifications::OperationName::method) == "serverRequest/resolved"; \
+    const auto expected = resolved ? pendingInteraction(notification.getPayload()) : nodegraph::NodeRef{};                                 \
+    if (!resolved || expected) {                                                                                                           \
+        static_cast<void>(workerLogic.applyDetailed(                                                                                       \
+            nodegraph::DecodedMessage{nodegraph::DecodedMessageKind::ServerNotification,                                                   \
+                                      std::string(codex::generated::server_notifications::OperationName::method),                          \
+                                      std::nullopt,                                                                                        \
+                                      decodedObject(notification.getPayload()),                                                            \
+                                      expected,                                                                                            \
+                                      threadActivityAt(codex::generated::server_notifications::OperationName::method),                     \
+                                      {},                                                                                                  \
+                                      {},                                                                                                  \
+                                      {}}));                                                                                               \
+        constexpr std::string_view appliedMethod = codex::generated::server_notifications::OperationName::method;                          \
+        if constexpr (appliedMethod == "thread/closed" || appliedMethod == "thread/status/changed") {                                      \
+            if (resumeAfterClose) {                                                                                                        \
+                resumeAfterClose(jsonString(notification.getPayload(), "threadId"));                                                       \
             }                                                                                                                              \
         }                                                                                                                                  \
-    }                                                                                                                                      \
-    if (resolved && !expected)                                                                                                             \
-        return;                                                                                                                            \
-    static_cast<void>(workerLogic.applyDetailed(                                                                                           \
-        nodegraph::DecodedMessage{nodegraph::DecodedMessageKind::ServerNotification,                                                       \
-                                  std::string(codex::generated::server_notifications::OperationName::method),                              \
-                                  std::nullopt,                                                                                            \
-                                  decodedObject(notification.getPayload()),                                                                \
-                                  expected,                                                                                                \
-                                  threadActivityAt(codex::generated::server_notifications::OperationName::method),                         \
-                                  {},                                                                                                      \
-                                  {},                                                                                                      \
-                                  {}}));                                                                                                   \
-    constexpr std::string_view appliedMethod = codex::generated::server_notifications::OperationName::method;                              \
-    if constexpr (appliedMethod == "thread/closed" || appliedMethod == "thread/status/changed") {                                          \
-        if (resumeAfterClose) {                                                                                                            \
-            resumeAfterClose(jsonString(notification.getPayload(), "threadId"));                                                           \
+        if constexpr (appliedMethod == "thread/reverted") {                                                                                \
+            if (refreshRevertedHistory) {                                                                                                  \
+                refreshRevertedHistory(jsonString(notification.getPayload(), "threadId"));                                                 \
+            }                                                                                                                              \
+        }                                                                                                                                  \
+        if constexpr (appliedMethod == "project/changed")                                                                                  \
+            if (refreshThreadGroups)                                                                                                       \
+                refreshThreadGroups();                                                                                                     \
+        if (requestAccountUsage && (appliedMethod == "turn/completed" || appliedMethod == "account/updated"))                              \
+            requestAccountUsage();                                                                                                         \
+        if (hydrateHistoricalChildren && (appliedMethod == "item/started" || appliedMethod == "item/completed")) {                         \
+            const std::string threadId = jsonString(notification.getPayload(), "threadId");                                                \
+            if (!threadId.empty())                                                                                                         \
+                hydrateHistoricalChildren(threadId);                                                                                       \
+        }                                                                                                                                  \
+        if (expected) {                                                                                                                    \
+            pendingServerRequests.erase(expected);                                                                                         \
         }                                                                                                                                  \
     }                                                                                                                                      \
-    if constexpr (appliedMethod == "thread/reverted") {                                                                                    \
-        if (refreshRevertedHistory) {                                                                                                      \
-            refreshRevertedHistory(jsonString(notification.getPayload(), "threadId"));                                                     \
-        }                                                                                                                                  \
-    }                                                                                                                                      \
-    if constexpr (appliedMethod == "project/changed")                                                                                      \
-        if (refreshThreadGroups)                                                                                                           \
-            refreshThreadGroups();                                                                                                         \
-    if (requestAccountUsage && (appliedMethod == "turn/completed" || appliedMethod == "account/updated"))                                  \
-        requestAccountUsage();                                                                                                             \
-    if (hydrateHistoricalChildren && (appliedMethod == "item/started" || appliedMethod == "item/completed")) {                             \
-        const std::string threadId = jsonString(notification.getPayload(), "threadId");                                                    \
-        if (!threadId.empty())                                                                                                             \
-            hydrateHistoricalChildren(threadId);                                                                                           \
-    }                                                                                                                                      \
-    if (expected)                                                                                                                          \
-        pendingServerRequests.erase(expected);                                                                                             \
 });
   AI_OPENAI_CODEX_SERVER_NOTIFICATIONS(CODEXUI_REGISTER_SERVER_NOTIFICATION)
 #undef CODEXUI_REGISTER_SERVER_NOTIFICATION
@@ -1413,13 +1449,9 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                                         &workerLogic, &sdk](
                                            CurrentTimeRead::Params &request) {
     const auto requestId = requestIdFromJson(request.jsonRpcId());
-    for (auto entry = pendingServerRequests.begin();
-         entry != pendingServerRequests.end();) {
-      if (entry->second.requestId == requestId)
-        entry = pendingServerRequests.erase(entry);
-      else
-        ++entry;
-    }
+    std::erase_if(pendingServerRequests, [&](const auto& entry) {
+        return entry.second.requestId == requestId;
+    });
     nodegraph::WorkerApplyResult applied = workerLogic.applyDetailed(
         nodegraph::DecodedMessage{nodegraph::DecodedMessageKind::ServerRequest,
                                   std::string(CurrentTimeRead::method),
@@ -1470,27 +1502,16 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
   CODEXUI_REGISTER_INTERNAL_NOTIFICATION(RawResponseCompleted)
 #undef CODEXUI_REGISTER_INTERNAL_NOTIFICATION
 
-  const auto publishTransportEvent = [&channels, &clearTransientState,
-                                      &protocolDiagnostics,
-                                      &workerLogic](std::string state,
-                                                    std::string detail = {}) {
-    if (state == "retrying" || state == "disconnected" || state == "failure")
-      clearTransientState();
-    const std::string diagnosticState = state;
-    const std::string diagnosticDetail = detail;
-    static_cast<void>(
-        workerLogic.transportEvent(std::move(state), std::move(detail)));
-    protocolDiagnostics.setGenerations(workerLogic.generations());
-    protocolDiagnostics.observeLifecycle(diagnosticState, diagnosticDetail,
-                                         channels);
-  };
-
   net::un::stream::legacy::SocketClient<StreamFactory,
                                         client::ClientConnection &, std::size_t>
       unixClient("codex-ui-unix", connection, std::size_t(maximumFrameBytes));
   unixClient.getConfig()->Remote::setSunPath(
       codex::protocol::defaultFrontendSocketPath());
   configureStreamClient(unixClient, false);
+
+  net::stdio::stream::Client<StreamFactory, client::ClientConnection&, std::size_t> stdioClient(
+      "codex-ui-stdio", connection, std::size_t(maximumFrameBytes));
+  configureStreamClient(stdioClient, true);
 
   net::in::stream::legacy::SocketClient<StreamFactory,
                                         client::ClientConnection &, std::size_t>
@@ -1576,196 +1597,221 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
 #endif
 #endif
 
+  // Startup, the settings projection and session overrides use the same instances.
+  const auto forEachClient = [&](auto visit) {
+      visit(unixClient, "unix", "Unix socket", "unix", false);
+      visit(stdioClient, "stdio", "Private bridge (stdio)", "stdio", false);
+      visit(ipv4Client, "ipv4", "IPv4", "network", false);
+      visit(ipv6Client, "ipv6", "IPv6", "network", false);
+#if defined(CODEXUI_CODEX_FRONTEND_TLS)
+      visit(tlsIpv4Client, "tls-ipv4", "IPv4 TLS", "network", true);
+      visit(tlsIpv6Client, "tls-ipv6", "IPv6 TLS", "network", true);
+#endif
+#if defined(CODEXUI_CODEX_FRONTEND_RFCOMM)
+      visit(rfcommClient, "rfcomm", "RFCOMM", "rfcomm", false);
+      visit(rfcommTlsClient, "rfcomm-tls", "RFCOMM TLS", "rfcomm", true);
+#endif
+#if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
+      visit(webSocketIpv4Client, "websocket-ipv4", "WebSocket IPv4", "websocket", false);
+      visit(webSocketIpv6Client, "websocket-ipv6", "WebSocket IPv6", "websocket", false);
+#if defined(CODEXUI_CODEX_FRONTEND_TLS)
+      visit(wssIpv4Client, "wss-ipv4", "WSS IPv4", "websocket", true);
+      visit(wssIpv6Client, "wss-ipv6", "WSS IPv6", "websocket", true);
+#endif
+#endif
+  };
+
   std::function<void()> connectSelected;
-  std::shared_ptr<core::socket::stream::ClientFlowController> selectedFlow;
+  std::shared_ptr<core::socket::stream::ClientFlowController> socketFlow;
+  decltype(stdioClient)::FlowHandle stdioFlow;
   std::function<void()> disableSelected;
-  std::string selectedTransport;
-  std::string selectedTransportLabel;
-  bool transitionPending = false;
   bool shutdownRequested = false;
   bool eventLoopRunning = false;
   std::function<void()> continueTransition;
   std::function<void()> pendingSelection;
   std::chrono::steady_clock::time_point transitionDeadline;
 
-  const auto selectClient = [&](auto &configuredClient, std::string transport,
-                                std::string label) {
-    if (disableSelected)
-      disableSelected();
-    configuredClient.getConfig()->Instance::setDisabled(false);
-    auto *const clientHandle = &configuredClient;
-    auto *const config = configuredClient.getConfig();
-    config->Remote::renew();
-    selectedTransport = std::move(transport);
-    selectedTransportLabel = std::move(label);
-    connectSelected = [&, clientHandle, connectionLabel = selectedTransportLabel] {
-      publishTransportEvent("retrying", "Connecting using " + connectionLabel);
-      selectedFlow = clientHandle->connect(
-          [&, connectionLabel](const auto &, core::socket::State state) {
-            if (state == core::socket::State::OK ||
-                state == core::socket::State::DISABLED)
-              return;
-            const std::string failure = "failed to connect using " +
-                                        connectionLabel + ": " + state.what();
-            core::EventReceiver::atNextTick([&, flow = selectedFlow, failure] {
-              if (eventLoopRunning && !shutdownRequested && flow &&
-                  flow == selectedFlow && flow->isTerminated())
-                publishTransportEvent("failure", failure);
-            });
-          });
-    };
-    disableSelected = [config] { config->Instance::setDisabled(true); };
+  const auto launchBridge = [&] {
+      publishTransportEvent("retrying", "Starting private bridge");
+      stdioFlow = stdioClient.launch([&](const auto&, core::socket::State state) {
+          if (state != core::socket::State::OK && !shutdownRequested && !transitionPending) {
+              publishTransportEvent("failure", "Failed to start private bridge: " + state.what());
+          }
+      });
+      // Completion follows both stream release and child reaping, even after stop().
+      stdioFlow->setOnCompleted([&](const core::socket::stream::stdio::Completion& result) {
+          stdioFlow.reset();
+          if (shutdownRequested) {
+              core::SNodeC::stop();
+          } else if (transitionPending) {
+              continueTransition();
+          } else if (result.establishmentError == 0) {
+              std::string reason = "Private bridge exited unexpectedly";
+              if (const auto* exit = std::get_if<core::socket::stream::stdio::Exited>(&result.child)) {
+                  const int status = exit->rawWaitStatus;
+                  if (WIFEXITED(status)) {
+                      reason += " with status " + std::to_string(WEXITSTATUS(status));
+                  } else if (WIFSIGNALED(status)) {
+                      reason += " on signal " + std::to_string(WTERMSIG(status));
+                  }
+              }
+              publishTransportEvent("failure", std::move(reason));
+          }
+      });
   };
 
-  const auto connectionSettings = [&] {
-    nlohmann::json available = nlohmann::json::array();
-    available.push_back({{"key", "unix"},
-                         {"label", "Unix socket"},
-                         {"kind", "unix"},
-                         {"path", unixClient.getConfig()->Remote::getSunPath()},
-                         {"tls", false}});
-    const auto addNetwork = [&available](const auto &configuredClient,
-                                         const char *key, const char *label,
-                                         const char *kind, bool tls,
-                                         std::string webSocketPath = {}) {
-      nlohmann::json entry{
-          {"key", key},
-          {"label", label},
-          {"kind", kind},
-          {"host", configuredClient.getConfig()->Remote::getHost()},
-          {"port", configuredClient.getConfig()->Remote::getPort()},
-          {"tls", tls}};
-      if (!webSocketPath.empty())
-        entry["webSocketPath"] = std::move(webSocketPath);
-      available.push_back(std::move(entry));
-    };
-    addNetwork(ipv4Client, "ipv4", "IPv4", "network", false);
-    addNetwork(ipv6Client, "ipv6", "IPv6", "network", false);
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-    addNetwork(tlsIpv4Client, "tls-ipv4", "IPv4 TLS", "network", true);
-    addNetwork(tlsIpv6Client, "tls-ipv6", "IPv6 TLS", "network", true);
-#endif
-#if defined(CODEXUI_CODEX_FRONTEND_RFCOMM)
-    available.push_back(
-        {{"key", "rfcomm"},
-         {"label", "RFCOMM"},
-         {"kind", "rfcomm"},
-         {"address", rfcommClient.getConfig()->Remote::getBtAddress()},
-         {"channel", rfcommClient.getConfig()->Remote::getChannel()},
-         {"tls", false}});
-    available.push_back(
-        {{"key", "rfcomm-tls"},
-         {"label", "RFCOMM TLS"},
-         {"kind", "rfcomm"},
-         {"address", rfcommTlsClient.getConfig()->Remote::getBtAddress()},
-         {"channel", rfcommTlsClient.getConfig()->Remote::getChannel()},
-         {"tls", true}});
-#endif
-#if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
-    addNetwork(webSocketIpv4Client, "websocket-ipv4", "WebSocket IPv4",
-               "websocket", false, currentWebSocketEndpoint);
-    addNetwork(webSocketIpv6Client, "websocket-ipv6", "WebSocket IPv6",
-               "websocket", false, currentWebSocketEndpoint);
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-    addNetwork(wssIpv4Client, "wss-ipv4", "WSS IPv4", "websocket", true,
-               currentWebSocketEndpoint);
-    addNetwork(wssIpv6Client, "wss-ipv6", "WSS IPv6", "websocket", true,
-               currentWebSocketEndpoint);
-#endif
-#endif
-    return nlohmann::json{{"selected", selectedTransport},
-                          {"available", std::move(available)}};
+  const auto selectClient = [&](auto& instance, const char* key, const char* label) {
+      if (disableSelected) {
+          disableSelected();
+      }
+      auto* const config = instance.getConfig();
+      config->Instance::setDisabled(false);
+      disableSelected = [config] {
+          config->Instance::setDisabled(true);
+      };
+      selectedTransport = key;
+      socketFlow.reset();
+      if constexpr (requires { config->Remote::getExec(); }) {
+          connectSelected = launchBridge;
+      } else {
+          config->Remote::renew();
+          connectSelected = [&, label] {
+              publishTransportEvent("retrying", std::string("Connecting using ") + label);
+              socketFlow = instance.connect([&, label](const auto&, core::socket::State state) {
+                  if (state != core::socket::State::OK && state != core::socket::State::DISABLED) {
+                      const std::string failure = std::string("failed to connect using ") + label + ": " + state.what();
+                      core::EventReceiver::atNextTick([&, flow = socketFlow, failure] {
+                          if (eventLoopRunning && !shutdownRequested && flow && flow == socketFlow && flow->isTerminated()) {
+                              publishTransportEvent("failure", failure);
+                          }
+                      });
+                  }
+              });
+          };
+      }
   };
 
   const auto publishConnectionSettings = [&] {
-    nlohmann::json settings = connectionSettings();
-    static_cast<void>(workerLogic.connectionSettings(decodedObject(settings)));
+      nlohmann::json available = nlohmann::json::array();
+      forEachClient([&](auto& instance, const char* key, const char* label, std::string_view kind, bool tls) {
+          auto* const config = instance.getConfig();
+          nlohmann::json entry{{"key", key}, {"label", label}, {"kind", kind}, {"tls", tls}};
+          if constexpr (requires { config->Remote::getExec(); }) {
+              // Scope saved drafts by invocation without publishing the command.
+              const auto command = config->Remote::getExec();
+              if (!command.empty()) {
+                  entry["identity"] =
+                      QCryptographicHash::hash(QByteArray::fromStdString(command), QCryptographicHash::Sha256).toHex().toStdString();
+                  available.push_back(std::move(entry));
+              }
+          } else {
+              if constexpr (requires { config->getSni(); }) {
+                  entry["sni"] = config->getSni();
+              }
+              if constexpr (requires { config->Remote::getSunPath(); }) {
+                  entry["path"] = config->Remote::getSunPath();
+              } else if constexpr (requires { config->Remote::getBtAddress(); }) {
+                  entry["address"] = config->Remote::getBtAddress();
+                  entry["channel"] = config->Remote::getChannel();
+              } else {
+                  entry["host"] = config->Remote::getHost();
+                  entry["port"] = config->Remote::getPort();
+#if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
+                  if (kind == "websocket") {
+                      entry["webSocketPath"] = currentWebSocketEndpoint;
+                  }
+#endif
+              }
+              available.push_back(std::move(entry));
+          }
+      });
+      const nlohmann::json settings{{"selected", selectedTransport}, {"available", std::move(available)}};
+      static_cast<void>(workerLogic.connectionSettings(decodedObject(settings)));
   };
 
   continueTransition = [&] {
-    if (shutdownRequested || !transitionPending)
-      return;
-    if ((selectedFlow && !selectedFlow->isTerminated()) ||
-        connection.attached()) {
-      if (std::chrono::steady_clock::now() >= transitionDeadline) {
-        publishTransportEvent("failure", "connection transition timed out");
-        requestShutdown();
-        return;
+      if (!shutdownRequested && transitionPending) {
+          if ((socketFlow && !socketFlow->isTerminated()) || connection.attached()) {
+              if (std::chrono::steady_clock::now() >= transitionDeadline) {
+                  publishTransportEvent("failure", "connection transition timed out");
+                  requestShutdown();
+              } else {
+                  static_cast<void>(core::timer::Timer::singleshotTimer(continueTransition, utils::Timeval({0, 10000})));
+              }
+          } else {
+              transitionPending = false;
+              if (pendingSelection) {
+                  std::exchange(pendingSelection, {})();
+                  publishConnectionSettings();
+              }
+              if (desiredConnected && connectSelected) {
+                  connectSelected();
+              } else if (!desiredConnected) {
+                  publishTransportEvent("disconnected", "local-user-disconnect");
+              }
+          }
       }
-      static_cast<void>(core::timer::Timer::singleshotTimer(
-          continueTransition, utils::Timeval({0, 10000})));
-      return;
-    }
-    transitionPending = false;
-    if (pendingSelection) {
-      std::function<void()> selection = std::move(pendingSelection);
-      pendingSelection = {};
-      selection();
-      publishConnectionSettings();
-    }
-    if (desiredConnected && connectSelected)
-      connectSelected();
   };
 
-  const auto beginTransition = [&](bool connectAfterwards,
-                                   std::function<void()> selection = {},
-                                   std::string disconnectReason = {}) {
-    if (shutdownRequested || transitionPending)
-      return;
-    desiredConnected = connectAfterwards;
-    pendingSelection = std::move(selection);
-    if (!selectedFlow ||
-        (selectedFlow->isTerminated() && !connection.attached())) {
-      if (pendingSelection) {
-        std::function<void()> selected = std::move(pendingSelection);
-        pendingSelection = {};
-        selected();
-        publishConnectionSettings();
+  const auto beginTransition = [&](bool connectAfterwards, std::function<void()> selection, std::string disconnectReason) {
+      if (!shutdownRequested) {
+          desiredConnected = connectAfterwards;
+          if (selection) {
+              pendingSelection = std::move(selection);
+          }
       }
-      if (desiredConnected && connectSelected)
-        connectSelected();
-      return;
-    }
-    transitionPending = true;
-    transitionDeadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    expectedDisconnectReason =
-        connection.attached() ? std::move(disconnectReason) : std::string{};
-    connection.disconnect("CodexUI connection transition");
-    static_cast<void>(selectedFlow->terminateFlow());
-    static_cast<void>(core::timer::Timer::singleshotTimer(
-        continueTransition, utils::Timeval({0, 10000})));
+      if (!shutdownRequested && !transitionPending) {
+          transitionPending = true;
+          expectedDisconnectReason = connection.attached() ? std::move(disconnectReason) : std::string{};
+          if (const auto flow = stdioFlow) {
+              flow->stop();
+          } else {
+              transitionDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+              connection.disconnect("CodexUI connection transition");
+              if (socketFlow) {
+                  static_cast<void>(socketFlow->terminateFlow());
+              }
+              continueTransition();
+          }
+      }
   };
 
-  requestReconnect = [&] { beginTransition(true, {}, "local-user-reconnect"); };
+  requestReconnect = [&] {
+      beginTransition(true, {}, "local-user-reconnect");
+  };
 
   const auto requestConnect = [&] {
-    if (shutdownRequested)
-      return;
-    desiredConnected = true;
-    if (transitionPending || connection.attached())
-      return;
-    if (!selectedFlow || selectedFlow->isTerminated()) {
-      if (connectSelected)
-        connectSelected();
-    }
+      if (!shutdownRequested) {
+          if (stdioFlow && !desiredConnected && !connection.attached()) {
+              transitionPending = true;
+          }
+          desiredConnected = true;
+          if (!transitionPending && !connection.attached() && !stdioFlow && (!socketFlow || socketFlow->isTerminated()) &&
+              connectSelected) {
+              connectSelected();
+          }
+      }
   };
 
   const auto requestDisconnect = [&] {
-    beginTransition(false, {}, "local-user-disconnect");
+      beginTransition(false, {}, "local-user-disconnect");
   };
 
   requestShutdown = [&] {
-    if (shutdownRequested)
-      return;
-    shutdownRequested = true;
-    transitionPending = false;
-    desiredConnected = false;
-    connection.shutdown();
-    if (selectedFlow)
-      static_cast<void>(selectedFlow->terminateFlow());
-    if (eventLoopRunning)
-      core::SNodeC::stop();
+      if (!shutdownRequested) {
+          shutdownRequested = true;
+          transitionPending = false;
+          desiredConnected = false;
+          connection.shutdown();
+          if (socketFlow) {
+              static_cast<void>(socketFlow->terminateFlow());
+          }
+          if (const auto flow = stdioFlow) {
+              flow->stop();
+          } else if (eventLoopRunning) {
+              core::SNodeC::stop();
+          }
+      }
   };
 
   const auto currentThreadId =
@@ -2690,106 +2736,44 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
   };
 
   const auto resolveInteraction = [&](nodegraph::NodeAction action) {
-    auto reject = [&](std::string message) {
-      static_cast<void>(workerLogic.failInteractionResponse(
-          action.target, message, std::move(action.payload)));
-      rejectNodeAction(action, std::move(message));
-    };
-    auto found = pendingServerRequests.find(action.target);
-    if (found == pendingServerRequests.end() ||
-        found->second.generations != workerLogic.generations() ||
-        !sdk.providerReady() || !sdk.isController()) {
-      reject("The pending request is no longer actionable");
-      return;
-    }
-    const std::shared_ptr<const nodegraph::NodeState> state =
-        currentNodeState(action.target);
-    if (!state || exactStringFromValue(valueMember(*state, "method")) !=
-                      found->second.method) {
-      reject("The pending request is no longer actionable");
-      return;
-    }
-    // A bridge sender may synchronously feed serverRequest/resolved back into
-    // CodexBridge. Visit a local typed copy so that such reentrancy can erase
-    // the map entry without invalidating the request currently being encoded.
-    PendingServerRequest pending = found->second;
-
-    PendingRequestSubmission submission;
-    submission.choice =
-        exactStringFromValue(valueMember(action.payload, "choice"));
-    if (const nodegraph::Value *input = valueMember(action.payload, "input"))
-      submission.input = jsonFromValue(*input);
-    if (const nodegraph::Value *metadata =
-            valueMember(action.payload, "metadata"))
-      submission.metadata = jsonFromValue(*metadata);
-    const PendingRequestKind kind =
-        PendingRequestPolicy::kindForMethod(pending.method);
-    const std::optional<bool> accepted = std::visit(
-        [&](auto &request) -> std::optional<bool> {
-          using Request = std::decay_t<decltype(request)>;
-          const std::optional<PendingRequestResponse> response =
-              PendingRequestPolicy::responseForSubmission(
-                  kind, request.getPayload(), submission);
-          if (!response)
-            return std::nullopt;
-          if constexpr (std::is_same_v<
-                            Request, CommandExecutionRequestApproval::Params>) {
-            return respondToPendingRequest<CommandExecutionRequestApproval>(
-                sdk, request, *response);
-          } else if constexpr (std::is_same_v<
-                                   Request,
-                                   FileChangeRequestApproval::Params>) {
-            return respondToPendingRequest<FileChangeRequestApproval>(
-                sdk, request, *response);
-          } else if constexpr (std::is_same_v<Request,
-                                              ToolRequestUserInput::Params>) {
-            return respondToPendingRequest<ToolRequestUserInput>(sdk, request,
-                                                                 *response);
-          } else if constexpr (std::is_same_v<
-                                   Request,
-                                   McpServerElicitationRequest::Params>) {
-            return respondToPendingRequest<McpServerElicitationRequest>(
-                sdk, request, *response);
-          } else if constexpr (std::is_same_v<
-                                   Request,
-                                   PermissionsRequestApproval::Params>) {
-            return respondToPendingRequest<PermissionsRequestApproval>(
-                sdk, request, *response);
-          } else if constexpr (std::is_same_v<Request,
-                                              DynamicToolCall::Params>) {
-            return respondToPendingRequest<DynamicToolCall>(sdk, request,
-                                                            *response);
-          } else if constexpr (std::is_same_v<
-                                   Request, ChatgptAuthTokensRefresh::Params>) {
-            return respondToPendingRequest<ChatgptAuthTokensRefresh>(
-                sdk, request, *response);
-          } else if constexpr (std::is_same_v<Request,
-                                              AttestationGenerate::Params>) {
-            return respondToPendingRequest<AttestationGenerate>(sdk, request,
-                                                                *response);
-          } else if constexpr (std::is_same_v<Request,
-                                              ApplyPatchApproval::Params>) {
-            return respondToPendingRequest<ApplyPatchApproval>(sdk, request,
-                                                               *response);
-          } else if constexpr (std::is_same_v<Request,
-                                              ExecCommandApproval::Params>) {
-            return respondToPendingRequest<ExecCommandApproval>(sdk, request,
-                                                                *response);
+      const auto found = pendingServerRequests.find(action.target);
+      const auto state = currentNodeState(action.target);
+      std::string failure;
+      if (state && interactionSubmitted(*state)) {
+          rejectNodeAction(action, "Waiting for provider resolution");
+      } else if (found == pendingServerRequests.end() || found->second.generations != workerLogic.generations() || !sdk.providerReady() ||
+                 !sdk.isController() || !state || exactStringFromValue(valueMember(*state, "method")) != found->second.method) {
+          failure = "The pending request is no longer actionable";
+      } else {
+          PendingRequestSubmission submission;
+          submission.choice = exactStringFromValue(valueMember(action.payload, "choice"));
+          if (const auto* input = valueMember(action.payload, "input")) {
+              submission.input = jsonFromValue(*input);
           }
-        },
-        pending.request);
-
-    if (!accepted) {
-      reject("The authored pending response is invalid.");
-    } else if (*accepted) {
-      static_cast<void>(workerLogic.resolveInteraction(action.target));
-      pendingServerRequests.erase(action.target);
-    } else {
-      static_cast<void>(workerLogic.failInteractionResponse(
-          action.target, "CodexBridge rejected the server-request response",
-          std::move(action.payload)));
-      rejectNodeAction(action, "The pending response could not be sent");
-    }
+          if (const auto* metadata = valueMember(action.payload, "metadata")) {
+              submission.metadata = jsonFromValue(*metadata);
+          }
+          const auto kind = PendingRequestPolicy::kindForMethod(found->second.method);
+          const auto* payload = valueMember(*state, "payload");
+          const auto response =
+              PendingRequestPolicy::responseForSubmission(kind, payload ? jsonFromValue(*payload) : nlohmann::json::object(), submission);
+          if (!response) {
+              failure = "The authored pending response is invalid.";
+          } else {
+              // Synchronous dispatch may resolve the request and retire its handler.
+              const auto respond = found->second.respond;
+              static_cast<void>(workerLogic.recordInteractionResponse(action.target, {}, std::move(action.payload)));
+              if (!respond(*response)) {
+                  static_cast<void>(
+                      workerLogic.recordInteractionResponse(action.target, "CodexBridge rejected the server-request response"));
+                  rejectNodeAction(action, "The pending response could not be sent");
+              }
+          }
+      }
+      if (!failure.empty()) {
+          static_cast<void>(workerLogic.recordInteractionResponse(action.target, failure, std::move(action.payload)));
+          rejectNodeAction(action, std::move(failure));
+      }
   };
 
   const auto dispatchNodeAction = [&](nodegraph::NodeAction action) {
@@ -3265,146 +3249,66 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
   };
 
   const auto configureConnection = [&](nodegraph::RuntimeAction action) {
-    if (transitionPending) {
-      rejectRuntimeAction(action,
-                          "A connection transition is already in progress");
-      return;
-    }
-    const nlohmann::json parameters = jsonObject(std::move(action.payload));
-    const std::string transport = jsonString(parameters, "transport");
-    std::function<void()> selection;
-    const auto networkEndpoint =
-        [&]() -> std::optional<std::pair<std::string, std::uint16_t>> {
-      const std::string host = jsonString(parameters, "host");
-      const auto port = parameters.find("port");
-      if (host.empty() || port == parameters.end() ||
-          !port->is_number_integer())
-        return std::nullopt;
-      const std::int64_t value = port->get<std::int64_t>();
-      if (value <= 0 || value > 65535)
-        return std::nullopt;
-      return std::pair{host, static_cast<std::uint16_t>(value)};
-    };
-
-    if (transport == "unix") {
-      const std::string path = jsonString(parameters, "path");
-      if (!path.empty())
-        selection = [&, path] {
-          unixClient.getConfig()->Remote::setSunPath(path);
-          selectClient(unixClient, "unix", "Unix socket");
-        };
-    } else if (transport == "ipv4") {
-      if (const auto endpoint = networkEndpoint())
-        selection = [&, endpoint] {
-          ipv4Client.getConfig()
-              ->Remote::setHost(endpoint->first)
-              ->setPort(endpoint->second);
-          selectClient(ipv4Client, "ipv4", "IPv4");
-        };
-    } else if (transport == "ipv6") {
-      if (const auto endpoint = networkEndpoint())
-        selection = [&, endpoint] {
-          ipv6Client.getConfig()
-              ->Remote::setHost(endpoint->first)
-              ->setPort(endpoint->second);
-          selectClient(ipv6Client, "ipv6", "IPv6");
-        };
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-    } else if (transport == "tls-ipv4") {
-      if (const auto endpoint = networkEndpoint())
-        selection = [&, endpoint] {
-          tlsIpv4Client.getConfig()
-              ->Remote::setHost(endpoint->first)
-              ->setPort(endpoint->second);
-          selectClient(tlsIpv4Client, "tls-ipv4", "IPv4 TLS");
-        };
-    } else if (transport == "tls-ipv6") {
-      if (const auto endpoint = networkEndpoint())
-        selection = [&, endpoint] {
-          tlsIpv6Client.getConfig()
-              ->Remote::setHost(endpoint->first)
-              ->setPort(endpoint->second);
-          selectClient(tlsIpv6Client, "tls-ipv6", "IPv6 TLS");
-        };
-#endif
-#if defined(CODEXUI_CODEX_FRONTEND_RFCOMM)
-    } else if (transport == "rfcomm" || transport == "rfcomm-tls") {
-      const std::string address = jsonString(parameters, "address");
-      const auto channel = parameters.find("channel");
-      if (!address.empty() && channel != parameters.end() &&
-          channel->is_number_integer() && channel->get<int>() > 0 &&
-          channel->get<int>() <= 30) {
-        const auto value = static_cast<std::uint8_t>(channel->get<int>());
-        if (transport == "rfcomm") {
-          selection = [&, address, value] {
-            rfcommClient.getConfig()->Remote::setBtAddress(address)->setChannel(
-                value);
-            selectClient(rfcommClient, "rfcomm", "RFCOMM");
-          };
-        } else {
-          selection = [&, address, value] {
-            rfcommTlsClient.getConfig()
-                ->Remote::setBtAddress(address)
-                ->setChannel(value);
-            selectClient(rfcommTlsClient, "rfcomm-tls", "RFCOMM TLS");
-          };
-        }
-      }
-#endif
+      if (!shutdownRequested) {
+          const nlohmann::json parameters = jsonObject(std::move(action.payload));
+          const std::string transport = jsonString(parameters, "transport");
+          std::function<void()> selection;
+          forEachClient([&](auto& instance, const char* key, const char* label, std::string_view kind, bool) {
+              if (transport == key) {
+                  auto* const config = instance.getConfig();
+                  std::function<void()> apply;
+                  if constexpr (requires { config->Remote::getExec(); }) {
+                      if (!config->Remote::getExec().empty()) {
+                          selection = [&, key, label] {
+                              selectClient(instance, key, label);
+                          };
+                      }
+                  } else if constexpr (requires { config->Remote::getSunPath(); }) {
+                      const std::string path = jsonString(parameters, "path");
+                      if (!path.empty()) {
+                          apply = [config, path] {
+                              config->Remote::setSunPath(path);
+                          };
+                      }
+                  } else if constexpr (requires { config->Remote::getBtAddress(); }) {
+                      const std::string address = jsonString(parameters, "address");
+                      const auto channel = parameters.find("channel");
+                      if (!address.empty() && channel != parameters.end() && channel->is_number_integer() && *channel > 0 &&
+                          *channel <= 30) {
+                          apply = [config, address, value = channel->get<std::uint8_t>()] {
+                              config->Remote::setBtAddress(address)->setChannel(value);
+                          };
+                      }
+                  } else {
+                      const std::string host = jsonString(parameters, "host");
+                      const auto port = parameters.find("port");
+                      const std::string path = jsonString(parameters, "webSocketPath");
+                      if (!host.empty() && port != parameters.end() && port->is_number_integer() && *port > 0 && *port <= 65535 &&
+                          (kind != "websocket" || path.starts_with('/'))) {
+                          apply = [&, config, host, value = port->get<std::uint16_t>(), kind, path] {
 #if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
-    } else if (transport == "websocket-ipv4" || transport == "websocket-ipv6"
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-               || transport == "wss-ipv4" || transport == "wss-ipv6"
+                              if (kind == "websocket") {
+                                  currentWebSocketEndpoint = path;
+                              }
 #endif
-    ) {
-      const auto endpoint = networkEndpoint();
-      const std::string path = jsonString(parameters, "webSocketPath");
-      if (endpoint && !path.empty() && path.front() == '/') {
-        if (transport == "websocket-ipv4") {
-          selection = [&, endpoint, path] {
-            currentWebSocketEndpoint = path;
-            webSocketIpv4Client.getConfig()
-                ->Remote::setHost(endpoint->first)
-                ->setPort(endpoint->second);
-            selectClient(webSocketIpv4Client, "websocket-ipv4",
-                         "WebSocket IPv4");
-          };
-        } else if (transport == "websocket-ipv6") {
-          selection = [&, endpoint, path] {
-            currentWebSocketEndpoint = path;
-            webSocketIpv6Client.getConfig()
-                ->Remote::setHost(endpoint->first)
-                ->setPort(endpoint->second);
-            selectClient(webSocketIpv6Client, "websocket-ipv6",
-                         "WebSocket IPv6");
-          };
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-        } else if (transport == "wss-ipv4") {
-          selection = [&, endpoint, path] {
-            currentWebSocketEndpoint = path;
-            wssIpv4Client.getConfig()
-                ->Remote::setHost(endpoint->first)
-                ->setPort(endpoint->second);
-            selectClient(wssIpv4Client, "wss-ipv4", "WSS IPv4");
-          };
-        } else {
-          selection = [&, endpoint, path] {
-            currentWebSocketEndpoint = path;
-            wssIpv6Client.getConfig()
-                ->Remote::setHost(endpoint->first)
-                ->setPort(endpoint->second);
-            selectClient(wssIpv6Client, "wss-ipv6", "WSS IPv6");
-          };
-#endif
-        }
+                              config->Remote::setHost(host)->setPort(value);
+                          };
+                      }
+                  }
+                  if (apply) {
+                      selection = [&, key, label, apply = std::move(apply)] {
+                          apply();
+                          selectClient(instance, key, label);
+                      };
+                  }
+              }
+          });
+          if (selection) {
+              beginTransition(true, std::move(selection), "local-transport-switch");
+          } else {
+              rejectRuntimeAction(action, "Invalid connection settings");
+          }
       }
-#endif
-    }
-    if (!selection) {
-      rejectRuntimeAction(action, "Invalid connection settings");
-      return;
-    }
-    beginTransition(true, std::move(selection), "local-transport-switch");
   };
 
   const auto browserMutation = [&]<typename Operation>(
@@ -3467,6 +3371,22 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
     case RefreshThreadGroups:
       refreshThreadGroups();
       return;
+    case Account: {
+        const auto payload = jsonObject(std::move(action.payload));
+        const auto method = jsonString(payload, "method");
+        const auto id = jsonString(payload, "id");
+        const auto state = currentNodeState(currentNode({nodegraph::NodeKind::Connection, "connection"}));
+        const auto authority =
+            state ? nodegraph::unsignedIntegerFromValue(valueMember(*state, "providerAuthorityRevision")).value_or(0) : 0;
+        const bool mutation = method == "account/login/start" || method == "account/login/cancel" || method == "account/logout";
+        if (selectedTransport != "stdio" || !id.starts_with("manager-account-") || !sdk.providerReady() ||
+            (!payload.contains("authority") || payload.at("authority") != authority) ||
+            !(method == "account/read" || (mutation && sdk.isController())) || !payload.contains("params") ||
+            !sdk.sendRawJson({{"jsonrpc", "2.0"}, {"method", method}, {"id", id}, {"params", payload.at("params")}})) {
+            accountEvent({{"id", id}, {"error", {{"code", -32600}}}});
+        }
+        break;
+    }
     case Filesystem: {
         auto payload = jsonObject(std::move(action.payload));
         const auto method = payload.value("method", "");
@@ -3731,89 +3651,47 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
               requestShutdown();
           }) != nullptr;
 
+  int result = 0;
   eventLoopRunning = true;
   core::EventReceiver::atNextTick([&] {
-    publishTransportEvent("runtime-started");
-    if (!workerMailboxReady) {
-      publishTransportEvent("failure",
-                            "unable to observe the Qt-to-worker eventfd");
-      requestShutdown();
-      return;
-    }
-    const std::array disabled{
-        unixClient.getConfig()->Instance::getDisabled(),
-        ipv4Client.getConfig()->Instance::getDisabled(),
-        ipv6Client.getConfig()->Instance::getDisabled(),
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-        tlsIpv4Client.getConfig()->Instance::getDisabled(),
-        tlsIpv6Client.getConfig()->Instance::getDisabled(),
-#endif
-#if defined(CODEXUI_CODEX_FRONTEND_RFCOMM)
-        rfcommClient.getConfig()->Instance::getDisabled(),
-        rfcommTlsClient.getConfig()->Instance::getDisabled(),
-#endif
-#if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
-        webSocketIpv4Client.getConfig()->Instance::getDisabled(),
-        webSocketIpv6Client.getConfig()->Instance::getDisabled(),
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-        wssIpv4Client.getConfig()->Instance::getDisabled(),
-        wssIpv6Client.getConfig()->Instance::getDisabled(),
-#endif
-#endif
-    };
-    const std::size_t enabled = static_cast<std::size_t>(
-        std::count(disabled.begin(), disabled.end(), false));
-    if (enabled != 1) {
-      publishTransportEvent(
-          "failure",
-          "exactly one outgoing bridge transport must be enabled; found " +
-              std::to_string(enabled));
-      requestShutdown();
-      return;
-    }
-
-    if (!unixClient.getConfig()->Instance::getDisabled())
-      selectClient(unixClient, "unix", "Unix socket");
-    else if (!ipv4Client.getConfig()->Instance::getDisabled())
-      selectClient(ipv4Client, "ipv4", "IPv4");
-    else if (!ipv6Client.getConfig()->Instance::getDisabled())
-      selectClient(ipv6Client, "ipv6", "IPv6");
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-    else if (!tlsIpv4Client.getConfig()->Instance::getDisabled())
-      selectClient(tlsIpv4Client, "tls-ipv4", "IPv4 TLS");
-    else if (!tlsIpv6Client.getConfig()->Instance::getDisabled())
-      selectClient(tlsIpv6Client, "tls-ipv6", "IPv6 TLS");
-#endif
-#if defined(CODEXUI_CODEX_FRONTEND_RFCOMM)
-    else if (!rfcommClient.getConfig()->Instance::getDisabled())
-      selectClient(rfcommClient, "rfcomm", "RFCOMM");
-    else if (!rfcommTlsClient.getConfig()->Instance::getDisabled())
-      selectClient(rfcommTlsClient, "rfcomm-tls", "RFCOMM TLS");
-#endif
-#if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
-    else if (!webSocketIpv4Client.getConfig()->Instance::getDisabled())
-      selectClient(webSocketIpv4Client, "websocket-ipv4", "WebSocket IPv4");
-    else if (!webSocketIpv6Client.getConfig()->Instance::getDisabled())
-      selectClient(webSocketIpv6Client, "websocket-ipv6", "WebSocket IPv6");
-#if defined(CODEXUI_CODEX_FRONTEND_TLS)
-    else if (!wssIpv4Client.getConfig()->Instance::getDisabled())
-      selectClient(wssIpv4Client, "wss-ipv4", "WSS IPv4");
-    else if (!wssIpv6Client.getConfig()->Instance::getDisabled())
-      selectClient(wssIpv6Client, "wss-ipv6", "WSS IPv6");
-#endif
-#endif
-    publishConnectionSettings();
-    if (connectBridge && connectSelected)
-      connectSelected();
+      if (core::SNodeC::state() == core::State::RUNNING) {
+          publishTransportEvent("runtime-started");
+          std::size_t enabled = 0;
+          forEachClient([&](auto& instance, const char* key, const char* label, std::string_view, bool) {
+              if (!instance.getConfig()->Instance::getDisabled()) {
+                  ++enabled;
+                  if (enabled == 1) {
+                      selectClient(instance, key, label);
+                  }
+              }
+          });
+          if (!workerMailboxReady || enabled != 1) {
+              result = 1;
+              const auto error = !workerMailboxReady
+                                     ? "unable to observe the Qt-to-worker eventfd"
+                                     : "exactly one outgoing bridge transport must be enabled; found " + std::to_string(enabled);
+              std::cerr << "codex-ui: " << error << '\n';
+              publishTransportEvent("failure", error);
+              requestShutdown();
+          } else {
+              publishConnectionSettings();
+              if (!shutdownRequested && desiredConnected && connectSelected) {
+                  connectSelected();
+              }
+          }
+      }
   });
 
-  const int result = core::SNodeC::start();
+  if (const int loopResult = core::SNodeC::start(); loopResult != 0) {
+      result = loopResult;
+  }
   eventLoopRunning = false;
 #if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
   webSocketBinding->shutdown();
 #endif
-  if (selectedFlow)
-    static_cast<void>(selectedFlow->terminateFlow());
+  if (socketFlow) {
+      static_cast<void>(socketFlow->terminateFlow());
+  }
   connection.shutdown();
   static_cast<void>(workerLogic.sendWorkerStopped(
       result == 0 ? "SNode.C worker stopped" : "SNode.C worker failed"));

@@ -75,12 +75,16 @@ test("thread hierarchy exposes selected tree-item semantics", () => {
     assert.match(markup, /class="thread-list" role="tree" aria-label="Threads"/u);
     assert.match(markup, /role="treeitem" aria-level="1" aria-selected="true" aria-posinset="1" aria-setsize="1"/u);
     assert.match(markup, /role="treeitem" aria-level="2" aria-selected="false" aria-posinset="1" aria-setsize="1"/u);
-    assert.doesNotMatch(markup, /role="group"/u,
+    const threadTree = markup.match(/<div class="thread-list"[^>]*>[\s\S]*?(?=<main )/u)?.[0];
+    assert.ok(threadTree);
+    assert.doesNotMatch(threadTree, /role="group"/u,
         "all exact thread rows share one keyed React parent across reparenting");
     assert.match(markup, /aria-current="true" aria-label="Open Accessible thread, Workspace: \/workspace, Status: completed, Recent turn: [^,]+, Created: [^,]+, Last activity: /u);
+    assert.match(threadTree, /title="Accessible thread[^"]*Created: [^"]*Last activity: [^"]*Thread ID: thread-1"/u);
+    assert.match(threadTree, /title="Accessible child[^"]*Thread ID: thread-2[^"]*Parent: Accessible thread"/u);
     assert.match(markup, /<span class="thread-title">Accessible thread<\/span><\/button>/u);
     assert.match(markup, /class="conversation-lockup"[\s\S]*Last activity:/u);
-    assert.match(markup, /<h1>Accessible thread<\/h1>\s*<span class="conversation-state success">completed<\/span>\s*<div class="turn-navigation"/u);
+    assert.match(markup, /<h1>Accessible thread<\/h1>\s*<span class="conversation-state success">completed<\/span><\/div>[\s\S]*class="thread-workspace"[\s\S]*class="checkpoint-controls"/u);
     session.dispose();
 });
 

@@ -57,6 +57,7 @@
 #include <qstringalgorithms.h>
 #include <qtenvironmentvariables.h>
 #include <qtestcase.h>
+#include <qtestdata.h>
 #include <qtestmouse.h>
 #include <qtestsupport_core.h>
 #include <qtmetamacros.h>
@@ -251,6 +252,40 @@ private:
         succeeded_ = true;
     }
 private slots:
+    void configurationOnly_data() {
+        QTest::addColumn<QStringList>("arguments");
+        QTest::addColumn<QByteArray>("expected");
+        QTest::newRow("short") << QStringList{"-S"} << QByteArray("snodec.config.comment-meta");
+        QTest::newRow("explicit") << QStringList{"--show-config=extensive"} << QByteArray("snodec.config.comment-meta");
+        QTest::newRow("section") << QStringList{"manager-web", "local", "-S"} << QByteArray("snodec.config.comment-meta");
+        QTest::newRow("command") << QStringList{"--command-line=active"} << QByteArray("--profiles");
+        QTest::newRow("help") << QStringList{"--help"} << QByteArray("--profiles");
+        QTest::newRow("generate") << QStringList{"--write-config=manager.conf"} << QByteArray("manager-web.local.port");
+    }
+    void configurationOnly() {
+        QFETCH(QStringList, arguments);
+        QFETCH(QByteArray, expected);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QProcess manager;
+        manager.setWorkingDirectory(directory.path());
+        manager.setProcessChannelMode(QProcess::MergedChannels);
+        manager.start(CODEXMANAGER_EXECUTABLE,
+                      QStringList{"--config-file", "/dev/null", "--profiles", "registry/profiles.json", "--screenshot", "unexpected.png"} +
+                          arguments);
+        QVERIFY(manager.waitForFinished(10000));
+        QCOMPARE(manager.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(manager.exitCode(), 0);
+        QByteArray output = manager.readAllStandardOutput();
+        if (arguments.first().startsWith("--write-config")) {
+            QFile file(directory.filePath("manager.conf"));
+            QVERIFY2(file.open(QIODevice::ReadOnly), output.constData());
+            output = file.readAll();
+        }
+        QVERIFY2(output.contains(expected), output.constData());
+        QVERIFY(!QFile::exists(directory.filePath("unexpected.png")));
+        QVERIFY(!QDir(directory.filePath("registry")).exists());
+    }
     void dialogPersistsUsingSnode() {
         withDialog([&](QDialog& dialog) {
             exercise(dialog);

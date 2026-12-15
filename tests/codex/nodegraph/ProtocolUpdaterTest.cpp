@@ -4506,8 +4506,7 @@ void interactionsAndRemovalKeepLifetime() {
             "runtime directly indexes the complete pending interaction set");
   }
 
-  GraphChange rejected =
-      updater.failInteractionResponse(interaction, "bridge rejected");
+  GraphChange rejected = updater.recordInteractionResponse(interaction, "bridge rejected");
   require(!rejected.empty(), "rejected response updates interaction state");
   {
     auto read = graph.tryRead();

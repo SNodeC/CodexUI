@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+
+const identity = JSON.parse(await readFile(new URL("../../tests/fixtures/thread-id.json", import.meta.url), "utf8"));
 
 export async function qualifyContextMenus(devTools) {
     const result = await devTools.evaluate(`(async () => {
@@ -52,6 +55,31 @@ export async function qualifyContextMenus(devTools) {
         socket.receive({kind: "appserver", payload: {method: "thread/started", params: {thread: source}}});
         await waitFor(row, "source row missing"); row().click();
         await waitFor(() => document.querySelectorAll('button[aria-label="Turn actions"]').length === 3, "source history missing");
+        const inactive = {...source, ...${JSON.stringify(identity)}, turns: []};
+        threads.set(inactive.id, inactive);
+        socket.receive({kind: "appserver", payload: {method: "thread/started", params: {thread: inactive}}});
+        const other = () => [...document.querySelectorAll(".thread-row")].find(button => button.textContent === inactive.name);
+        await waitFor(other, "inactive thread missing");
+        const item = other().closest('[role="treeitem"]');
+        const hoverId = item.title.includes("Thread ID: " + inactive.id) && item.title.includes("Created: ") &&
+            item.title.includes("Last activity: ") && item.getAttribute("aria-label").includes("Thread ID: " + inactive.id);
+        const beforeCopy = socket.sent.length;
+        item.querySelector(".thread-menu-trigger").click();
+        await frame();
+        const copy = document.querySelector('.thread-context-menu button[aria-label="Copy thread ID"]');
+        const writeText = navigator.clipboard.writeText;
+        const copied = [];
+        try {
+            navigator.clipboard.writeText = async value => { copied.push(value); };
+            copy.click();
+            await frame();
+        } finally {
+            navigator.clipboard.writeText = writeText;
+        }
+        const copiedId = copy.title === inactive.id && copied.length === 1 && copied[0] === inactive.id &&
+            row().getAttribute("aria-current") === "true" && socket.sent.length === beforeCopy &&
+            document.querySelector(".thread-context-menu [role=status]")?.textContent === "Copied";
+        document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
         await frame(); await openTurnMenu();
         const menu = document.querySelector('[aria-label="Turn actions"][role="menu"]');
         const ordered = menu.children[0].textContent === "Quick fork from here" && menu.children[1].textContent === "Fork from here with options…"
@@ -181,7 +209,7 @@ export async function qualifyContextMenus(devTools) {
         const subscriptionHistory = document.querySelectorAll('button[aria-label="Turn actions"]').length === 3 && !!row();
         await openThreadMenu(); threadAction("Change developer instructions…").click(); await frame();
         socket.send = original;
-        return {ordered, keyboard, visibleDivider, optionsTitle, cancelledFork, forks: requests("thread/fork").length === 2,
+        return {hoverId, copiedId, ordered, keyboard, visibleDivider, optionsTitle, cancelledFork, forks: requests("thread/fork").length === 2,
             sourcePreserved: source.turns.length === 3 && requests("thread/revert").length === 0,
             creationOrder, cancelledCreation, assignmentTarget, failureNotice, submittedCreation, subscriptions, cancelledInstructions, subscriptionHistory};
     })()`);

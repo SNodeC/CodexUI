@@ -24,6 +24,7 @@ public:
   [[nodiscard]] nlohmann::json selection() const;
 
 private:
+  [[nodiscard]] nlohmann::json selectedEntry() const;
   void loadTransport();
   void acceptSelection();
 

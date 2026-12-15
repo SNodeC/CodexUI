@@ -35,7 +35,7 @@ set(CMAKE_AUTOMOC ON)
 find_package(AISuite 2 CONFIG REQUIRED)
 find_package(
     snodec 5 CONFIG REQUIRED
-    COMPONENTS mcp net-un-stream-legacy net-in-stream-legacy
+    COMPONENTS mcp net-stdio-stream net-un-stream-legacy net-in-stream-legacy
                net-in6-stream-legacy
 )
 find_package(
@@ -110,6 +110,7 @@ target_link_libraries(
            codexui-nodegraph
            Qt6::Core
            Threads::Threads
+           snodec::net-stdio-stream
            snodec::net-un-stream-legacy
            snodec::net-in-stream-legacy
            snodec::net-in6-stream-legacy
@@ -513,6 +514,22 @@ if(BUILD_TESTING)
              COMMAND codexui-client-runtime-dispatch-test
     )
     set_tests_properties(codexui-client-runtime-dispatch PROPERTIES TIMEOUT 100)
+
+    add_executable(codexui-stdio-client-test tests/codex/StdioClientTest.cpp)
+    target_link_libraries(
+        codexui-stdio-client-test PRIVATE codexui-shell-ui Qt6::Network
+    )
+    add_dependencies(codexui-stdio-client-test codex-ui)
+    foreach(scenario IN ITEMS lifecycle file missing exit escalation)
+        add_test(NAME codexui-stdio-${scenario}
+                 COMMAND codexui-stdio-client-test ${scenario}
+                         $<TARGET_FILE:codex-ui>
+        )
+        set_tests_properties(
+            codexui-stdio-${scenario} PROPERTIES TIMEOUT 30 ENVIRONMENT
+                                                 "QT_QPA_PLATFORM=offscreen"
+        )
+    endforeach()
 
     add_executable(
         codexui-pending-request-policy-test

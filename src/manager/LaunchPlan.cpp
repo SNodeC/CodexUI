@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
 #include "manager/LaunchPlan.h"
 
+#include <QRegularExpression>
 #include <initializer_list>
 #include <qchar.h>
 #include <qminmax.h>
 #include <qtenvironmentvariables.h>
 #include <qtypeinfo.h>
+#include <utils/CLI11.hpp>
 
 namespace codexui::manager {
+    QString frontendInstance(const QString& prefix, const QString& transport) {
+        return transport == "unix" && prefix == "codex-bridge" ? prefix : prefix + '-' + transport;
+    }
     namespace {
-        bool tls(const QString& t) {
-            return t.contains("tls") || t.startsWith("wss");
-        }
-        QString frontendInstance(const QString& prefix, const QString& transport) {
-            return transport == "unix" && prefix == "codex-bridge" ? prefix : prefix + '-' + transport;
-        }
-        void endpointArguments(QStringList& args, const Endpoint& e, const QString& instance, bool server) {
-            args << instance;
-            if (server && tls(e.transport)) {
+        const QStringList retry{
+            "socket", "--retry=true", "--retry-tries=120", "--retry-limit=1", "--retry-timeout=0.25", "--reconnect=true"};
+        void endpointArguments(QStringList& args, const Endpoint& e, bool server) {
+            const bool tls = e.security == "tls";
+            if (server && tls) {
                 args << "tls" << "--cert" << e.certificate << "--cert-key" << e.privateKey;
-            }
-            if (!server && tls(e.transport)) {
+            } else if (tls) {
                 args << "tls" << "--ca-cert-dir-use-default=true";
                 if (!e.caCertificate.isEmpty()) {
                     args << "--ca-cert" << e.caCertificate;
@@ -32,29 +32,31 @@ namespace codexui::manager {
             args << (server ? "local" : "remote");
             if (e.transport == "unix") {
                 args << "--sun-path" << e.socketPath;
-            } else if (e.transport.startsWith("rfcomm")) {
-                args << "--host" << (server ? e.bindHost : e.host) << "--channel" << QString::number(e.channel);
+            } else if (e.transport == "rfcomm") {
+                args << "--host" << (server ? e.bindAddress() : e.host) << "--channel" << QString::number(e.channel);
             } else {
-                args << "--host" << (server ? e.bindHost : e.host) << "--port" << QString::number(e.port);
+                args << "--host" << (server ? e.bindAddress() : e.host) << "--port" << QString::number(e.port);
             }
         }
         Command frontendCommand(const Profile& p, const QString& program, const QString& prefix, bool probe) {
-            Command c{program, {"--config-file", "/dev/null"}, {}, {}};
+            Command c{program, {"--config-file", probe ? p.probeConfig : "/dev/null"}, {}, {}};
             c.arguments << (probe ? QStringLiteral("codex-client") : prefix);
             if (probe) {
                 c.arguments << "--json";
             }
-            c.arguments << "--bridge-websocket-endpoint" << p.frontend.webSocketPath;
+            if (p.frontend.transport == "ws") {
+                c.arguments << "--bridge-websocket-endpoint" << p.frontend.webSocketPath;
+            }
             if (p.frontend.transport != "unix") {
                 c.arguments << prefix + "-unix" << "--disabled=true";
             }
-            const auto instance = frontendInstance(prefix, p.frontend.transport);
-            c.arguments << instance << "--disabled=false";
+            c.arguments << frontendInstance(prefix, p.frontend.instance()) << "--disabled=false";
             if (probe) {
-                c.arguments << "socket" << "--retry=true" << "--retry-tries=120" << "--retry-limit=1" << "--retry-timeout=0.25"
-                            << "--reconnect=true";
+                c.arguments << retry;
             }
-            endpointArguments(c.arguments, p.frontend, instance, false);
+            if (!p.privateBridge()) {
+                endpointArguments(c.arguments, p.frontend, false);
+            }
             return c;
         }
     } // namespace
@@ -83,26 +85,35 @@ namespace codexui::manager {
         }
         return c;
     }
+    Command Component::launchCommand() const {
+        Command launch = command;
+        if (!homeLock.isEmpty()) {
+            // KillMode=mixed sends SIGTERM to the main process. Keep that PID when acquiring the lock.
+            launch.program = "flock";
+            launch.arguments = QStringList{"--nonblock", "--no-fork", "--", homeLock, command.program} + command.arguments;
+        }
+        return launch;
+    }
     Command Component::configurationCheck() const {
         Command check = command;
-        if (check.program == "flock") {
-            check.program = check.arguments.value(3);
-            check.arguments = check.arguments.mid(4);
-        }
-        if (name == "App-server") {
-            check.arguments = {"app-server", "--help"};
-        } else {
-            check.arguments.prepend("-S");
-        }
+        check.arguments = name == "App-server" ? QStringList{"app-server", "--help"} : QStringList{"-S"} + check.arguments;
         if (name == "CodexUI") {
             check.environment.insert("QT_QPA_PLATFORM", "offscreen");
         }
         return onHost(host, check);
     }
     bool Component::acceptsConfiguration(int code, const QString& output) const {
-        return name == "App-server"
-                   ? code == 0 && output.contains("--listen")
-                   : (code == 0 || code == 2) && output.contains("snodec.config.comment-meta") && !output.contains("Error]");
+        bool accepted = name == "App-server" ? code == 0 && output.contains("--listen")
+                                             : (code == 0 || code == 2) && output.startsWith("#@ snodec.meta begin document\n") &&
+                                                   output.contains("snodec.config.comment-meta");
+        if (accepted && name == "Bridge") {
+            const auto enabled = output.split('\n').filter(QRegularExpression("^codex-bridge(-[a-z0-9-]+)?\\.disabled=false$"));
+            const QString child = "codex-bridge-stdio.disabled=false";
+            accepted = unit.isEmpty() ? enabled == QStringList{child} && output.contains("\ncodex-bridge.disabled=true\n") &&
+                                            !output.contains("\ncodex-bridge-stdio.local.")
+                                      : !enabled.contains(child);
+        }
+        return accepted;
     }
     Command serviceStart(const Component& c) {
         QStringList args{"--user",
@@ -113,14 +124,17 @@ namespace codexui::manager {
                          "--description=CodexManager " + c.unit,
                          "--property=KillMode=mixed",
                          "--property=TimeoutStopSec=15s"};
+        if (c.name == "CodexUI") {
+            args << "--expand-environment=no";
+        }
         if (!c.command.workingDirectory.isEmpty()) {
             args << "--working-directory=" + c.command.workingDirectory;
         }
         for (auto i = c.command.environment.cbegin(); i != c.command.environment.cend(); ++i) {
             args << "--setenv=" + i.key() + '=' + i.value();
         }
-        args << "--" << c.command.program;
-        args << c.command.arguments;
+        const auto launch = c.launchCommand();
+        args << "--" << launch.program << launch.arguments;
         return onHost(c.host, {"systemd-run", args, {}, {}});
     }
     Command serviceCommand(const Component& c, const QString& action) {
@@ -142,50 +156,51 @@ namespace codexui::manager {
             if (p.provider.transport == "unix") {
                 app.arguments << "unix://" + p.provider.socketPath;
             } else {
-                app.arguments << "ws://" + (p.provider.transport.endsWith("ipv6") ? '[' + p.provider.bindHost + ']' : p.provider.bindHost) +
-                                     ':' + QString::number(p.provider.port);
+                const auto host = p.provider.bindAddress();
+                app.arguments << "ws://" + (host.contains(':') ? '[' + host + ']' : host) + ':' + QString::number(p.provider.port);
             }
             plan.backends.push_back({"App-server", p.appServer, p.unit("appserver"), app});
         }
         Command bridge{p.bridgeExecutable,
-                       {"--config-file",
-                        "/dev/null",
-                        "--daemonize=false",
-                        "codex",
-                        "--app-server-transport",
-                        p.provider.transport,
-                        "--bridge-websocket-endpoint",
-                        p.frontend.webSocketPath},
+                       {"--config-file", p.bridgeConfig, "--daemonize=false", "codex", "--app-server-transport", p.provider.instance()},
                        p.bridge.environment,
                        p.bridge.workingDirectory};
+        const auto& web = p.frontend.transport == "ws" ? p.frontend : p.browser;
+        if (web.transport == "ws") {
+            bridge.arguments << "--bridge-websocket-endpoint" << web.webSocketPath;
+        }
         if (p.provider.transport == "stdio") {
             bridge.arguments << "--app-server-executable" << p.appServerExecutable << "--codex-home" << p.codexHome;
         } else {
-            QString instance = "codex-bridge-app-server-" + p.provider.transport;
-            bridge.arguments << instance << "socket" << "--retry=true" << "--retry-tries=120" << "--retry-limit=1" << "--retry-timeout=0.25"
-                             << "--reconnect=true";
-            endpointArguments(bridge.arguments, p.provider, instance, false);
+            bridge.arguments << "codex-bridge-app-server-" + p.provider.instance() << retry;
+            endpointArguments(bridge.arguments, p.provider, false);
         }
         if (p.frontend.transport != "unix") {
             bridge.arguments << "codex-bridge" << "--disabled=true";
         }
-        const auto instance = frontendInstance("codex-bridge", p.frontend.transport);
-        bridge.arguments << instance << "--disabled=false";
-        endpointArguments(bridge.arguments, p.frontend, instance, true);
-        if (p.browser.transport != "disabled") {
-            const auto browserInstance = frontendInstance("codex-bridge", p.browser.transport);
-            bridge.arguments << browserInstance << "--disabled=false";
-            endpointArguments(bridge.arguments, p.browser, browserInstance, true);
+        for (const auto* endpoint : {&p.frontend, &p.browser}) {
+            if (endpoint->transport != "disabled") {
+                bridge.arguments << frontendInstance("codex-bridge", endpoint->instance()) << "--disabled=false";
+                if (endpoint->transport != "stdio") {
+                    endpointArguments(bridge.arguments, *endpoint, true);
+                }
+            }
         }
-        plan.backends.push_back({"Bridge", p.bridge, p.unit("bridge"), bridge});
-        // One launch authority per effective home, even across different manager stores.
-        auto& owner = p.provider.transport == "stdio" ? plan.backends.last() : plan.backends.first();
-        const auto original = owner.command;
-        owner.command.program = "flock";
-        owner.command.arguments = {"--nonblock", "--", p.codexHome + "/.codexmanager-runtime.lock", original.program};
-        owner.command.arguments << original.arguments;
-        plan.probe = frontendCommand(p, p.probeExecutable, "codex-bridge-client", true);
         auto ui = frontendCommand(p, p.uiExecutable, "codex-ui", false);
+        if (p.privateBridge()) {
+            plan.child = {"Bridge", {}, {}, bridge};
+            // ConfigProgram::setExec uses CLI11 double-quoted arguments, not shell quoting.
+            const auto encoded = CLI::detail::join(
+                QStringList{bridge.program} + bridge.arguments,
+                [](const QString& argument) {
+                    return '"' + CLI::detail::add_escaped_characters(argument.toStdString()) + '"';
+                },
+                " ");
+            ui.arguments << "remote" << "--exec" << QString::fromStdString(encoded);
+        } else {
+            plan.backends.push_back({"Bridge", p.bridge, p.unit("bridge"), bridge});
+            plan.probe = frontendCommand(p, p.probeExecutable, "codex-bridge-client", true);
+        }
         ui.environment = {{"CODEXUI_PROFILE_ID", p.id},
                           {"CODEXUI_PROFILE_NAME", p.name},
                           {"CODEXUI_PROFILE_ACCENT", accentColor(p.accent)},
@@ -203,6 +218,8 @@ namespace codexui::manager {
             }
         }
         plan.ui = {"CodexUI", Host{}, p.unit("ui"), ui};
+        auto& owner = plan.backends.isEmpty() ? plan.ui : plan.backends.first();
+        owner.homeLock = p.codexHome + "/.codexmanager-runtime.lock";
         return plan;
     }
     QString LaunchPlan::instructions(const Profile& p) const {
@@ -214,8 +231,7 @@ namespace codexui::manager {
         result += "Use Account / Sign in in CodexManager after connecting the backend. Device-code login works for local and remote "
                   "app-servers. Browser login requires the callback on the app-server host. Credentials remain with that app-server. "
                   "Fallback commands below run on the app-server host with the selected CODEX_HOME.\n\n";
-        Host appHost = p.provider.transport == "stdio" ? p.bridge : p.appServer;
-        result += "APP-SERVER HOME — " + appHost.label() + "\n";
+        result += "APP-SERVER HOME — " + p.appServerHost().label() + "\n";
         result += Command{"mkdir", {"-p", "-m", "700", p.codexHome}, {}, {}}.shell() + "\n";
         for (const auto& args :
              {QStringList{"login"}, QStringList{"login", "--device-auth"}, QStringList{"login", "status"}, QStringList{"logout"}}) {
@@ -227,7 +243,7 @@ namespace codexui::manager {
         }
         for (const auto& c : backends) {
             result += c.name.toUpper() + " — " + c.host.label() + " — " + ownershipLabel(c.host.ownership) + "\n";
-            result += "Manual foreground launch on that host:\n" + c.command.shell() + "\nStop a foreground launch with Ctrl+C.\n";
+            result += "Manual foreground launch on that host:\n" + c.launchCommand().shell() + "\nStop a foreground launch with Ctrl+C.\n";
             if (c.host.ownership != Ownership::External) {
                 result += "Manager launch (run on this machine):\n" + serviceStart(c).shell() + "\n";
                 result += "Verify owned service:\n" + serviceCommand(c, "show").shell() + "\n";
@@ -236,10 +252,13 @@ namespace codexui::manager {
             }
             result += '\n';
         }
-        result += "VERIFY BRIDGE PROTOCOL — this machine\n" + probe.shell() + "\n";
-        result += "Expected: client.connection connected, then bridge.provider state ready. Run release if this diagnostic client received "
-                  "control; quit exits it. A reachable endpoint alone is not readiness.\n\n";
-        result += "OPEN CODEXUI — this machine, after provider readiness\n" + ui.command.shell() + "\n\n";
+        if (p.privateBridge()) {
+            result += "CodexUI starts its bridge over stdio. Closing the window stops that bridge. No separate probe can connect.\n\n";
+        } else {
+            result += "VERIFY BRIDGE PROTOCOL — this machine\n" + probe.shell() + "\n";
+            result += "Expect client.connection connected and bridge.provider ready. Release diagnostic control before quitting.\n\n";
+        }
+        result += "OPEN CODEXUI — this machine\n" + ui.launchCommand().shell() + "\n\n";
         result += "Network listeners require suitable firewall and access controls. A profile is not an operating-system security "
                   "boundary. Use configured TLS for supported frontend network connections.\n";
         return result;

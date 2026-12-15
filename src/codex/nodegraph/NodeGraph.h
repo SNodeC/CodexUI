@@ -132,6 +132,10 @@ struct NodeState final {
   return valueMember(state.fields, key);
 }
 
+[[nodiscard]] inline bool interactionSubmitted(const NodeState& state) noexcept {
+    return state.status == NodeStatus::Pending && state.fields.contains("retainedResponsePayload");
+}
+
 [[nodiscard]] NodeStatusView nodeStatusView(const NodeState &state);
 [[nodiscard]] NodeStatusView agentActivityStatus(const NodeState &state);
 [[nodiscard]] bool agentActivityCanCreate(const NodeState &state);

@@ -113,10 +113,9 @@ public:
   // response. This is a lifecycle operation, not a Qt callback.
   [[nodiscard]] GraphChange resolveInteraction(const NodeRef &interaction);
   [[nodiscard]] GraphChange
-  failInteractionResponse(const NodeRef &interaction, std::string error,
-                          std::optional<Value::Object> authoredResponse = {});
+  recordInteractionResponse(const NodeRef& interaction, std::string error, std::optional<Value::Object> authoredResponse = {});
 
-private:
+  private:
   [[nodiscard]] ProtocolDirection
   catalogDirection(DecodedMessageKind kind) const noexcept;
   [[nodiscard]] NodeRef applyOperation(NodeGraph::WriteAccess &write,

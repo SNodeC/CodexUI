@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
 #include "manager/ProfileRuntime.h"
 
+#include "manager/ManagerController.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QLocalSocket>
 #include <QRegularExpression>
+#include <QUuid>
 #include <QtCore/qcompare.h>
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
@@ -48,9 +50,7 @@ namespace codexui::manager {
         });
         connect(&operation_, &QProcess::readyReadStandardOutput, this, [this] {
             operationOutput_.append(operation_.readAllStandardOutput());
-            if (operationOutput_.size() > 131072) {
-                operationOutput_.truncate(131072);
-            }
+            operationOutput_.truncate(1048576);
         });
         connect(&operation_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
             finishOperation(code);
@@ -61,7 +61,33 @@ namespace codexui::manager {
                 finishOperation(127);
             }
         });
-        connect(&probe_, &QProcess::readyReadStandardOutput, this, &ProfileRuntime::readProbe);
+        connect(&session_, &QLocalSocket::readyRead, this, &ProfileRuntime::readMonitor);
+        connect(&session_, &QLocalSocket::connected, this, [this] {
+            session_.write("manage\n");
+        });
+        connect(&session_, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError error) {
+            if (starting_ && error != QLocalSocket::PeerClosedError) {
+                if (componentStates_.value("CodexUI") == State::Running && readinessTimeout_.isActive()) {
+                    QTimer::singleShot(150, this, [this] {
+                        if (starting_ && readinessTimeout_.isActive() && session_.state() == QLocalSocket::UnconnectedState) {
+                            session_.connectToServer(profile_.runtimeSocket());
+                        }
+                    });
+                } else {
+                    readinessTimeout_.stop();
+                    fail("Open CodexUI to start this profile's stdio bridge.");
+                }
+            }
+        });
+        connect(&session_, &QLocalSocket::disconnected, this, [this] {
+            if (!stopping_) {
+                readinessTimeout_.stop();
+                ready_ = false;
+                forgetAccount();
+                fail("CodexUI disconnected. Check the profile logs if startup failed.");
+            }
+        });
+        connect(&probe_, &QProcess::readyReadStandardOutput, this, &ProfileRuntime::readMonitor);
         connect(&probe_, &QProcess::readyReadStandardError, this, [this] {
             log(QString::fromUtf8(probe_.readAllStandardError()));
         });
@@ -95,6 +121,7 @@ namespace codexui::manager {
         refreshTimer_.stop();
         readinessTimeout_.stop();
         operationTimeout_.stop();
+        session_.disconnect(this);
         probe_.disconnect(this);
         operation_.disconnect(this);
         probe_.kill();
@@ -191,11 +218,17 @@ namespace codexui::manager {
         operations_.enqueue({std::move(c), std::move(done), timeoutMs});
         runNext();
     }
-    void ProfileRuntime::launch(const Component& c, std::function<void(int, QString)> done) {
-        enqueue(c.configurationCheck(), [this, c, done = std::move(done)](int code, const QString& output) {
-            const bool supported = c.acceptsConfiguration(code, output);
+    void ProfileRuntime::launch(const Component& c, std::function<void(int, QString)> done, bool childChecked) {
+        const bool child = profile_.privateBridge() && c.name == "CodexUI" && !childChecked;
+        enqueue((child ? plan_.child : c).configurationCheck(), [this, c, child, done = std::move(done)](int code, const QString& output) {
+            const bool supported = (!child || output.size() < 1048576) && (child ? plan_.child : c).acceptsConfiguration(code, output);
             if (!supported) {
-                done(126, "Installed component rejected the selected configuration: " + output);
+                done(126,
+                     child ? "Bridge configuration rejected. Enable only the stdio frontend."
+                           : "Installed component rejected the selected configuration: " +
+                                 output.section("#@ snodec.meta begin document", 0, 0));
+            } else if (child && !stopping_) {
+                launch(c, done, true);
             } else if (!stopping_) {
                 log(c.name + ": installed configuration verified");
                 enqueue(serviceStart(c), done);
@@ -223,7 +256,7 @@ namespace codexui::manager {
             }
             operationTimeout_.stop();
             operationOutput_ += operation_.readAllStandardOutput();
-            operationOutput_.truncate(131072);
+            operationOutput_.truncate(1048576);
             auto done = std::move(current_->done);
             current_.reset();
             const QString output = QString::fromUtf8(operationOutput_);
@@ -233,8 +266,7 @@ namespace codexui::manager {
     }
     bool ProfileRuntime::prepareHome() {
         bool result = true;
-        const auto& host = profile_.provider.transport == "stdio" ? profile_.bridge : profile_.appServer;
-        if (host.ownership == Ownership::Local) {
+        if (profile_.appServerHost().ownership == Ownership::Local) {
             const bool existed = QDir(profile_.codexHome).exists();
             const QFileInfo homeInfo(profile_.codexHome);
             result = existed || (QDir().mkpath(homeInfo.absolutePath()) && QDir().mkdir(profile_.codexHome));
@@ -272,18 +304,29 @@ namespace codexui::manager {
             const auto errors = profile_.errors();
             if (!errors.isEmpty()) {
                 fail(errors.join('\n'));
-            } else if (prepareHome()) {
+            } else {
                 starting_ = true;
                 openRequested_ = openUi;
                 setStatus("Checking managed components…");
-                ensureComponent(0);
+                ManagerController::discover(this, profile_, [this](const QJsonObject& result) {
+                    if (starting_ && !result.value("supported").toBool()) {
+                        fail("Installed tools do not support this deployment. Check executables and transports.");
+                    } else if (starting_ && prepareHome()) {
+                        ensureComponent(0);
+                    }
+                });
             }
         }
     }
     void ProfileRuntime::ensureComponent(int index) {
         if (starting_ && !stopping_) {
             if (index >= plan_.backends.size()) {
-                beginProbe();
+                if (profile_.privateBridge()) {
+                    openRequested_ = false;
+                    ensureUi();
+                } else {
+                    monitor();
+                }
             } else {
                 const auto c = plan_.backends[index];
                 if (c.host.ownership == Ownership::External) {
@@ -326,11 +369,11 @@ namespace codexui::manager {
         if (!starting_ && !stopping_ && !login_ && !deletion_) {
             openRequested_ = false;
             starting_ = true;
-            beginProbe();
+            monitor();
         }
     }
-    void ProfileRuntime::beginProbe() {
-        if (probe_.state() != QProcess::NotRunning) {
+    void ProfileRuntime::monitor() {
+        if (session_.state() != QLocalSocket::UnconnectedState || probe_.state() != QProcess::NotRunning) {
             if (ready()) {
                 updateReadiness();
             } else {
@@ -341,28 +384,33 @@ namespace codexui::manager {
             observer_ = false;
             ready_ = false;
             probeConnectionId_.clear();
-            probeOutput_.clear();
+            monitorOutput_.clear();
             setStatus("Connecting to bridge…");
-            probe_.start(plan_.probe.program, plan_.probe.arguments);
             readinessTimeout_.start();
+            if (profile_.privateBridge()) {
+                session_.connectToServer(profile_.runtimeSocket());
+            } else {
+                probe_.start(plan_.probe.program, plan_.probe.arguments);
+            }
         }
     }
-    void ProfileRuntime::readProbe() {
-        probeOutput_.append(probe_.readAllStandardOutput());
+    void ProfileRuntime::readMonitor() {
+        monitorOutput_.append(profile_.privateBridge() ? session_.readAll() : probe_.readAllStandardOutput());
         if (stopping_) {
-            probeOutput_.clear();
+            monitorOutput_.clear();
         }
-        if (probeOutput_.size() > 1048576) {
+        if (monitorOutput_.size() > 1048576) {
+            session_.abort();
             probe_.kill();
-            probeOutput_.clear();
+            monitorOutput_.clear();
             fail("Readiness output exceeded its bounded buffer.");
         }
-        while (probeOutput_.contains('\n')) {
-            const qsizetype newline = probeOutput_.indexOf('\n');
-            const auto line = probeOutput_.first(newline);
-            probeOutput_.remove(0, newline + 1);
+        while (monitorOutput_.contains('\n')) {
+            const qsizetype newline = monitorOutput_.indexOf('\n');
+            const auto line = monitorOutput_.first(newline);
+            monitorOutput_.remove(0, newline + 1);
             const auto message = QJsonDocument::fromJson(line).object();
-            if (message.isEmpty() && !line.trimmed().isEmpty()) {
+            if (!profile_.privateBridge() && message.isEmpty() && !line.trimmed().isEmpty()) {
                 log(QString::fromUtf8(line));
             }
             const auto kind = message.value("kind").toString();
@@ -375,10 +423,7 @@ namespace codexui::manager {
                 observer_ = !probeConnectionId_.isEmpty() && controllerId_ != probeConnectionId_;
                 if (!observer_ && !probeConnectionId_.isEmpty()) {
                     if (login_ && login_->phase == LoginPhase::Claiming) {
-                        const bool logout = login_->parameters.isEmpty();
-                        login_->phase = logout ? LoginPhase::SigningOut : LoginPhase::Starting;
-                        accountRequest(logout ? "account/logout" : "account/login/start", login_->parameters);
-                        login_->parameters = {};
+                        sendAuthentication();
                     } else if (!login_) {
                         probe_.write("release\n");
                         setStatus("Releasing diagnostic control…");
@@ -388,6 +433,18 @@ namespace codexui::manager {
                         "Another frontend owns control. Use Release control in this profile's CodexUI, or close it, then retry.");
                 }
             } else if (kind == "bridge.provider") {
+                if (profile_.privateBridge()) {
+                    const auto authority = message.value("authority").toInteger();
+                    if (authority_ != authority) {
+                        forgetAccount();
+                        ready_ = false;
+                        authority_ = authority;
+                    }
+                    observer_ = !message.value("controller").toBool();
+                    if (observer_ && login_) {
+                        finishAuthentication("CodexUI lost controller access. Refresh account status.");
+                    }
+                }
                 const bool wasReady = ready_;
                 ready_ = message.value("state").toString() == "ready";
                 if (!ready_) {
@@ -396,8 +453,12 @@ namespace codexui::manager {
                     refreshAccount();
                 }
                 log("App-server protocol: " + message.value("state").toString());
-                if (!ready_) {
-                    setStatus("Bridge connected · app-server " + message.value("state").toString());
+                if (profile_.privateBridge() && message.value("state") == "failure") {
+                    readinessTimeout_.stop();
+                    fail("Stdio bridge failed. Check the CodexUI service log.");
+                } else if (!ready_) {
+                    setStatus((profile_.privateBridge() ? "CodexUI · " : "Bridge connected · app-server ") +
+                              message.value("state").toString());
                 }
             } else if (kind == "client.connection") {
                 if (message.value("event").toString() == "disconnected") {
@@ -423,7 +484,7 @@ namespace codexui::manager {
         }
     }
     void ProfileRuntime::updateReadiness() {
-        if (ready_ && observer_) {
+        if (ready()) {
             readinessTimeout_.stop();
             starting_ = false;
             setStatus("Backend connected");
@@ -439,11 +500,18 @@ namespace codexui::manager {
         }
     }
     void ProfileRuntime::openUi() {
-        if (ready_ && observer_ && !login_ && !deletion_) {
+        if (ready() && !login_ && !deletion_) {
             ensureUi();
         } else {
             start(true);
         }
+    }
+    void ProfileRuntime::uiRunning() {
+        componentStates_["CodexUI"] = State::Running;
+        if (profile_.privateBridge() && starting_) {
+            monitor();
+        }
+        emit changed();
     }
     void ProfileRuntime::ensureUi() {
         if (componentStates_.value("CodexUI") != State::Starting) {
@@ -454,8 +522,7 @@ namespace codexui::manager {
                 socket->flush();
                 socket->disconnectFromServer();
                 socket->deleteLater();
-                componentStates_["CodexUI"] = State::Running;
-                emit changed();
+                uiRunning();
             });
             connect(socket, &QLocalSocket::errorOccurred, this, [this, socket](QLocalSocket::LocalSocketError) {
                 socket->deleteLater();
@@ -467,8 +534,8 @@ namespace codexui::manager {
                         if (state == State::Unknown || state == State::Foreign) {
                             fail("Cannot safely launch CodexUI: " + out);
                         } else if (state == State::Running) {
-                            componentStates_["CodexUI"] = State::Running;
                             log("CodexUI is already running; activation endpoint is not yet available.");
+                            uiRunning();
                         } else {
                             QDir().mkpath(profile_.settingsDirectory());
                             launch(c, [this](int code, const QString& output) {
@@ -477,9 +544,8 @@ namespace codexui::manager {
                                         componentStates_["CodexUI"] = State::Unknown;
                                         fail("Could not launch CodexUI: " + output);
                                     } else {
-                                        componentStates_["CodexUI"] = State::Running;
                                         log("CodexUI opened");
-                                        emit changed();
+                                        uiRunning();
                                     }
                                 }
                             });
@@ -499,6 +565,7 @@ namespace codexui::manager {
             forgetAccount();
             operations_.clear();
             readinessTimeout_.stop();
+            session_.abort();
             if (probe_.state() != QProcess::NotRunning) {
                 probe_.write("quit\n");
                 probe_.terminate();
@@ -572,6 +639,10 @@ namespace codexui::manager {
             for (const auto& c : ownedComponents()) {
                 enqueue(serviceCommand(c, "show"), [this, c](int code, const QString& output) {
                     componentStates_[c.name] = serviceState(c, code, output);
+                    if (profile_.privateBridge() && c.name == "CodexUI" && componentStates_[c.name] == State::Running &&
+                        session_.state() == QLocalSocket::UnconnectedState && QFileInfo::exists(profile_.runtimeSocket())) {
+                        check();
+                    }
                     emit changed();
                 });
             }
@@ -606,14 +677,19 @@ namespace codexui::manager {
         return result;
     }
     bool ProfileRuntime::authenticationAvailable() const {
-        return ready_ && !stopping_ && !login_ && controllerId_.isEmpty();
+        return ready_ && !stopping_ && !login_ && (profile_.privateBridge() ? !observer_ : controllerId_.isEmpty());
     }
     void ProfileRuntime::accountRequest(const QString& method, const QJsonObject& parameters) {
         if (ready_ && !stopping_) {
-            const QString id = "manager-account-" + QString::number(++accountSequence_);
+            const QString id = "manager-account-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
             accountRequests_.insert(id, {method, QDeadlineTimer(30000)});
-            const QJsonObject request{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", parameters}};
-            probe_.write("raw " + QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+            QJsonObject request{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", parameters}};
+            if (profile_.privateBridge()) {
+                request.insert("authority", authority_);
+                session_.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+            } else {
+                probe_.write("raw " + QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+            }
         }
     }
     void ProfileRuntime::refreshAccount() {
@@ -624,15 +700,26 @@ namespace codexui::manager {
             accountRequest("account/read", {{"refreshToken", false}});
         }
     }
+    void ProfileRuntime::sendAuthentication() {
+        const bool logout = login_->parameters.isEmpty();
+        login_->phase = logout ? LoginPhase::SigningOut : LoginPhase::Starting;
+        accountRequest(logout ? "account/logout" : "account/login/start", login_->parameters);
+        login_->parameters = {};
+    }
     void ProfileRuntime::beginAuthentication(QJsonObject parameters) {
         if (authenticationAvailable()) {
             login_.emplace();
             login_->parameters = std::move(parameters);
             authenticationMessage_ = login_->parameters.isEmpty() ? "Signing out…" : "Starting sign-in…";
-            probe_.write("acquire\n");
+            if (profile_.privateBridge()) {
+                sendAuthentication();
+            } else {
+                probe_.write("acquire\n");
+            }
         } else {
-            authenticationMessage_ = ready_ ? "Use Release control in this profile's CodexUI, or close it before changing authentication."
-                                            : "Start or connect the profile before signing in.";
+            authenticationMessage_ = ready_ && profile_.privateBridge() ? "Claim control in this profile’s CodexUI before signing in."
+                                     : ready_ ? "Use Release control in this profile's CodexUI, or close it before changing authentication."
+                                              : "Start or connect the profile before signing in.";
         }
         emit changed();
     }
@@ -706,8 +793,10 @@ namespace codexui::manager {
             const auto result = message.value("result").toObject();
             if (message.contains("error")) {
                 const int code = message.value("error").toObject().value("code").toInt();
-                const QString failure = "Account operation rejected (" + QString::number(code) +
-                                        "). Try another sign-in method or use Setup & startup on the app-server host.";
+                const QString failure = code == -32002 || code == -32020
+                                            ? "Account operation outcome unknown. Refresh account status before retrying."
+                                            : "Account operation rejected (" + QString::number(code) +
+                                                  "). Try another sign-in method or use Setup & startup on the app-server host.";
                 if (method == "account/read") {
                     accountState_ = AccountState::Unknown;
                     authenticationMessage_ = failure;

@@ -2,15 +2,18 @@
 #include "manager/ManagerController.h"
 
 #include "manager/DeletionPlan.h"
-#include "manager/LaunchPlan.h"
 #include "manager/ProfileRuntime.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
+#include <QPointer>
+#include <QProcess>
 #include <QTimer>
 #include <QtCore/qcompare.h>
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <qjsonvalue.h>
 #include <qminmax.h>
 #include <qnamespace.h>
@@ -49,9 +52,7 @@ namespace codexui::manager {
             error = "Profiles changed in another interface. Reload before saving.";
         }
         for (auto it = runtimes_.cbegin(); error.isEmpty() && it != runtimes_.cend(); ++it) {
-            auto replacement = std::find_if(profiles.cbegin(), profiles.cend(), [&](const Profile& p) {
-                return p.id == it.key();
-            });
+            const auto replacement = std::ranges::find(profiles, it.key(), &Profile::id);
             if ((replacement == profiles.cend() || replacement->toJson() != it.value()->profile().toJson()) &&
                 (it.value()->busy() || it.value()->hasOwnedProcesses())) {
                 error = "Stop owned components and verify their status before changing or removing this profile.";
@@ -65,14 +66,92 @@ namespace codexui::manager {
         }
         return error;
     }
+    void ManagerController::discover(QObject* owner, const Profile& p, Reply done) {
+        const bool local = p.privateBridge() || p.bridge.ownership == Ownership::Local;
+        auto help = std::make_shared<QMap<QString, QString>>();
+        QMap<QString, QString> tools{{"codex-ui", p.uiExecutable}, {"codex-bridge-client", p.probeExecutable}};
+        if (local) {
+            tools.insert("codex-bridge", p.bridgeExecutable);
+        }
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        for (const auto& [name, executable] : tools.asKeyValueRange()) {
+            auto* process = new QProcess(qApp);
+            connect(owner, &QObject::destroyed, process, &QProcess::kill);
+            process->setProcessEnvironment(env);
+            process->setStandardErrorFile(QProcess::nullDevice());
+            const auto finish = [=, guard = QPointer(owner)](int code) {
+                process->deleteLater();
+                const bool valid =
+                    (code == 0 || code == 2) && process->exitStatus() == QProcess::NormalExit && process->bytesAvailable() <= 1048576;
+                help->insert(name, valid ? QString::fromUtf8(process->readAllStandardOutput()) : QString{});
+                if (guard && help->size() == tools.size()) {
+                    const auto has = [&](const QString& tool, const QString& key) {
+                        return help->value(tool).contains('\n' + frontendInstance(tool, key) + " [OPTIONS]");
+                    };
+                    QJsonArray frontend, browser{"disabled"};
+                    for (const auto& key : frontendTransports()) {
+                        if (local ? has("codex-bridge", key) : key != "stdio") {
+                            browser.append(key);
+                            if (has("codex-ui", key) && (key == "stdio" || has("codex-bridge-client", key))) {
+                                frontend.append(key);
+                            }
+                        }
+                    }
+                    const auto modes = help->value("codex-bridge").section("--app-server-transport TRANSPORT:{", 1, 1);
+                    const auto provider =
+                        QJsonArray::fromStringList(local ? modes.section('}', 0, 0).split(',') : transportChoices(true).keys());
+                    const bool supported = frontend.contains(p.frontend.instance()) && provider.contains(p.provider.instance()) &&
+                                           browser.contains(p.browser.instance());
+                    done({{"frontend", frontend}, {"provider", provider}, {"browser", browser}, {"supported", supported}});
+                }
+            };
+            connect(process, &QProcess::finished, process, finish);
+            connect(process, &QProcess::errorOccurred, process, [finish](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart) {
+                    finish(127);
+                }
+            });
+            connect(process, &QProcess::readyReadStandardOutput, process, [process] {
+                if (process->bytesAvailable() > 1048576) {
+                    process->kill();
+                }
+            });
+            QTimer::singleShot(10000, process, &QProcess::kill);
+            process->start(executable, {"--config-file", "/dev/null", "--help=expanded"});
+        }
+    }
+    void ManagerController::save(const Profile& profile, int revision, Reply done) {
+        auto next = profiles_;
+        const auto old = std::ranges::find(next, profile.id, &Profile::id);
+        if (old == next.end()) {
+            next.push_back(profile);
+        } else {
+            *old = profile;
+        }
+        discover(this, profile, [=, this](const QJsonObject& result) {
+            const QString error = result.value("supported").toBool() ? replace(next, revision) : "Check installed tools and transports.";
+            done(error.isEmpty() ? QJsonObject{} : QJsonObject{{"error", error}});
+        });
+    }
+    QString ManagerController::importProfiles(const QVector<Profile>& profiles, int expectedRevision) {
+        QString error;
+        if (profiles.isEmpty()) {
+            error = "Invalid profile document.";
+        } else if (std::any_of(profiles.cbegin(), profiles.cend(), [this](const Profile& p) {
+                       return runtime(p.id);
+                   })) {
+            error = "An imported profile ID already exists.";
+        } else {
+            error = replace(profiles_ + profiles, expectedRevision);
+        }
+        return error;
+    }
     QString ManagerController::remove(const QString& id, int expectedRevision) {
         auto next = profiles_;
-        next.erase(std::remove_if(next.begin(),
-                                  next.end(),
-                                  [&](const Profile& p) {
-                                      return p.id == id;
-                                  }),
-                   next.end());
+        next.removeIf([&](const Profile& p) {
+            return p.id == id;
+        });
         return replace(next, expectedRevision);
     }
     void ManagerController::reconcile() {
@@ -157,7 +236,7 @@ namespace codexui::manager {
                 detail = {{"configuration", p.toJson()},
                           {"components", components},
                           {"logs", r->logs()},
-                          {"instructions", LaunchPlan::forProfile(p).instructions(p)},
+                          {"instructions", r->instructions()},
                           {"deletionPreview", plan.description()},
                           {"deletionInstructions", plan.manualInstructions()},
                           {"authenticationAvailable", r->authenticationAvailable()},
@@ -168,13 +247,22 @@ namespace codexui::manager {
             }
         }
         return {{"profiles", profiles},
+                {"profileVersion", ProfileStore::Version},
                 {"detail", detail},
                 {"revision", revision_},
                 {"error", error_},
-                {"transports",
-                 QJsonObject{{"frontend", QJsonArray::fromStringList(frontendTransports())},
-                             {"provider", QJsonArray::fromStringList(providerTransports())},
-                             {"browser", QJsonArray::fromStringList(browserTransports())}}}};
+                {"transports", QJsonObject{{"bridge", transportChoices(false)}, {"app-server", transportChoices(true)}}},
+                {"probeCommand", deploymentDefaults().value("probeCommand")},
+                {"host", Host{}.toJson()}};
+    }
+    void ManagerController::dispatch(const QString& action, const QJsonObject& body, Reply done) {
+        if (action == "discover") {
+            discover(this, Profile::fromJson(body.value("configuration").toObject()), done);
+        } else if (action == "save") {
+            save(Profile::fromJson(body.value("configuration").toObject()), body.value("revision").toInt(-1), done);
+        } else {
+            done(request(action, body));
+        }
     }
     QJsonObject ManagerController::request(const QString& action, const QJsonObject& body) {
         const auto id = body.value("id").toString();
@@ -186,27 +274,10 @@ namespace codexui::manager {
             result = snapshot(id);
         } else if (action == "new") {
             result = {{"configuration", Profile::create().toJson()}, {"revision", revision_}};
-        } else if (action == "save" || action == "import") {
-            auto next = profiles_;
-            const auto incoming = action == "save" ? QJsonArray{body.value("configuration")} : body.value("profiles").toArray();
-            if (incoming.isEmpty() || (action == "import" && body.value("version").toInt() != 1)) {
-                error = "Invalid profile document.";
-            }
-            for (auto it = incoming.cbegin(); error.isEmpty() && it != incoming.cend(); ++it) {
-                const auto p = Profile::fromJson(it->toObject());
-                auto old = std::find_if(next.begin(), next.end(), [&](const Profile& x) {
-                    return x.id == p.id;
-                });
-                if (old != next.end() && action == "import") {
-                    error = "An imported profile ID already exists.";
-                } else if (old != next.end()) {
-                    *old = p;
-                } else {
-                    next.push_back(p);
-                }
-            }
+        } else if (action == "import") {
+            const auto imported = ProfileStore::decode(body, &error);
             if (error.isEmpty()) {
-                error = replace(next, revision);
+                error = importProfiles(imported, revision);
             }
         } else if (!r) {
             error = "Profile not found.";

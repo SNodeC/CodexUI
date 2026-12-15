@@ -45,60 +45,30 @@ int ThreadChannels::qtToWorkerCreationError() const noexcept {
 }
 
 ChannelSendStatus ThreadChannels::sendGraphChanged(GraphChange change) {
-  if (closed_.load(std::memory_order_acquire))
-    return ChannelSendStatus::QueueFull;
-  if (change.empty())
-    return ChannelSendStatus::Accepted;
-  const std::uint64_t revision = change.revision;
-  if (change.providerAuthorityRevision != 0)
-    pendingProviderAuthorityRevision_.store(change.providerAuthorityRevision,
-                                            std::memory_order_release);
-  if (change.affected.size() > MaximumDirectGraphReferences ||
-      change.removed.size() >
-          MaximumDirectGraphReferences - change.affected.size() ||
-      change.childListsChanged.size() >
-          MaximumDirectGraphReferences - change.affected.size() -
-              change.removed.size()) {
-    requireRescan(revision);
-    return wakeWorkerToQt(true);
-  }
-  if (workerToQt_.sizeApprox() >=
-      WorkerToQtCapacity - WorkerToQtReservedSlots) {
-    requireRescan(revision);
-    return wakeWorkerToQt(true);
-  }
-  WorkerToQtMessage message(std::in_place_type<GraphChanged>,
-                            GraphChanged{revision, std::move(change.affected),
-                                         std::move(change.removed), false,
-                                         std::move(change.childListsChanged),
-                                         change.providerAuthorityRevision});
-  if (workerToQt_.tryPush(std::move(message)))
-    return wakeWorkerToQt(false);
-
-  requireRescan(revision);
-  return wakeWorkerToQt(true);
-}
-
-ChannelSendStatus
-ThreadChannels::sendProtocolDiagnostic(ProtocolDiagnostic &diagnostic) {
-  if (closed_.load(std::memory_order_acquire))
-    return ChannelSendStatus::QueueFull;
-  if (workerToQt_.sizeApprox() >=
-      WorkerToQtCapacity - WorkerToQtReservedSlots)
-    return ChannelSendStatus::QueueFull;
-  if (!workerToQt_.tryEmplace(std::in_place_type<ProtocolDiagnostic>,
-                              std::move(diagnostic)))
-    return ChannelSendStatus::QueueFull;
-  return wakeWorkerToQt(false);
-}
-
-ChannelSendStatus ThreadChannels::sendWorkerStopped(WorkerStopped &stopped) {
-  if (closed_.load(std::memory_order_acquire))
-    return ChannelSendStatus::QueueFull;
-  if (!workerToQt_.tryEmplace(std::in_place_type<WorkerStopped>,
-                              std::move(stopped)))
-    return ChannelSendStatus::QueueFull;
-  return wakeWorkerToQt(false);
+    auto status = ChannelSendStatus::QueueFull;
+    if (!closed_.load(std::memory_order_acquire)) {
+        status = ChannelSendStatus::Accepted;
+        if (!change.empty()) {
+            if (change.providerAuthorityRevision != 0) {
+                pendingProviderAuthorityRevision_.store(change.providerAuthorityRevision, std::memory_order_release);
+            }
+            const auto references = change.affected.size() + change.removed.size() + change.childListsChanged.size();
+            if (references <= MaximumDirectGraphReferences && workerToQt_.sizeApprox() < WorkerToQtCapacity - WorkerToQtReservedSlots &&
+                workerToQt_.tryEmplace(std::in_place_type<GraphChanged>,
+                                       GraphChanged{change.revision,
+                                                    std::move(change.affected),
+                                                    std::move(change.removed),
+                                                    false,
+                                                    std::move(change.childListsChanged),
+                                                    change.providerAuthorityRevision})) {
+                status = wakeWorkerToQt(false);
+            } else {
+                requireRescan(change.revision);
+                status = wakeWorkerToQt(true);
+            }
+        }
+    }
+    return status;
 }
 
 EventFd::DrainResult ThreadChannels::drainWorkerToQtWake() const noexcept {

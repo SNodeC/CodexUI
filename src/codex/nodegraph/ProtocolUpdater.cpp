@@ -1884,22 +1884,18 @@ GraphChange ProtocolUpdater::resolveInteraction(const NodeRef &interaction) {
   return write.finish();
 }
 
-GraphChange ProtocolUpdater::failInteractionResponse(
-    const NodeRef &interaction, std::string error,
-    std::optional<Value::Object> authoredResponse) {
-  auto write = graph_->write();
-  if (!currentInteraction(write, interaction))
+GraphChange
+ProtocolUpdater::recordInteractionResponse(const NodeRef& interaction, std::string error, std::optional<Value::Object> authoredResponse) {
+    auto write = graph_->write();
+    if (currentInteraction(write, interaction)) {
+        write.setStatus(interaction, error.empty() ? NodeStatus::Pending : NodeStatus::Failed);
+        write.setField(interaction, "error", Value(std::move(error)));
+        if (authoredResponse) {
+            write.setField(interaction, "retainedResponsePayload", Value(std::move(*authoredResponse)));
+        }
+        write.setField(interaction, "responseRevision", Value(write.revision() + 1));
+    }
     return write.finish();
-  write.setStatus(interaction, NodeStatus::Failed);
-  write.setField(interaction, "error", Value(std::move(error)));
-  if (authoredResponse) {
-    write.setField(interaction, "retainedResponsePayload",
-                   Value(std::move(*authoredResponse)));
-    // Equal retries must still acknowledge the completed worker attempt.
-    write.setField(interaction, "responseRevision",
-                   Value(write.revision() + 1));
-  }
-  return write.finish();
 }
 
 ProtocolDirection
