@@ -32,7 +32,7 @@ endif()
 
 set(CMAKE_AUTOMOC ON)
 
-find_package(AISuite 2 CONFIG REQUIRED)
+find_package(AISuite 3.0.0 CONFIG REQUIRED)
 find_package(
     snodec 6.0.0 CONFIG REQUIRED
     COMPONENTS mcp net-stdio-stream net-un-stream-legacy net-in-stream-legacy
