@@ -8,7 +8,7 @@ CodexManager (`codex-manager`) manages independent Codex profiles and opens a se
 
 ## Start
 
-Build `codex-manager` and `codex-ui` using the repository's normal CMake configuration, or install both through the normal install target. The manager requires Qt Widgets and Qt Network. Managed processes require Linux systemd user services and `flock`; remote management additionally requires the OpenSSH client. Provide the AISuite `codex-bridge` and selected Codex executable on their respective hosts. Listening deployments also require `codex-bridge-client` on the Manager host. A source build of the manager prefers its sibling `codex-ui` when creating a profile.
+Build `codex-manager` and `codex-ui` using the repository's normal CMake configuration, or install both through the normal install target. The manager requires Qt Widgets and Qt Network. Managed processes require Linux systemd user services and `flock`; remote management additionally requires the OpenSSH client. Provide the AISuite `codex-bridge` and selected Codex executable on their respective hosts. Listening deployments also require `codex-controller` on the Manager host. A source build of the manager prefers its sibling `codex-ui` when creating a profile.
 
 ```bash
 codex-manager
@@ -46,6 +46,12 @@ The installed XDG menu entry runs the Manager from the configured installation p
 Both stdio instances have a `connection` section. Its defaults are `--read-timeout 0`, `--write-timeout 0`, `--read-block-size 16384`, `--write-block-size 16384`, `--maximum-write-queue-bytes 134217728`, `--write-queue-high-watermark 0`, `--write-queue-low-watermark 0` and `--terminate-timeout 1`.
 
 See the [direct launch example](interaction-guide.md) for quoting. Inspect the installed options with `codex-manager --help=expanded`, `codex-ui codex-ui-stdio remote --help=exact` or `codex-bridge codex-bridge-stdio local --help=exact`. Substitute `connection` for `remote` or `local` to see the queue controls. Use `--config-file /dev/null -S` to inspect built-in values without loading personal settings.
+
+## Migrate the listening probe
+
+The default readiness executable is now `codex-controller`. Manager runs the selected executable with `codex-controller --json --events=false` and the selected `codex-controller-<transport>` instance. This keeps observation reception off even when the native file enables events. The monitor still releases control and performs explicitly requested account operations. A private window reports readiness itself.
+
+In **Local tools**, review any saved readiness command that names `codex-bridge-client`. Choose the replacement deliberately. Custom executables remain as configured and must expose the current instance names in expanded help. In the selected native configuration replace the `codex-client` section with `codex-controller` and the `codex-bridge-client-` instance prefix with `codex-controller-`. Preserve file paths and connection values. Use **Check installed transports** and inspect the manual launch instructions. Version 1 files remain untouched and the active registry stays at version 2.
 
 ## Sign in and account status
 

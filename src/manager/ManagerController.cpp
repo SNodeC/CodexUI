@@ -69,7 +69,7 @@ namespace codexui::manager {
     void ManagerController::discover(QObject* owner, const Profile& p, Reply done) {
         const bool local = p.privateBridge() || p.bridge.ownership == Ownership::Local;
         auto help = std::make_shared<QMap<QString, QString>>();
-        QMap<QString, QString> tools{{"codex-ui", p.uiExecutable}, {"codex-bridge-client", p.probeExecutable}};
+        QMap<QString, QString> tools{{"codex-ui", p.uiExecutable}, {"codex-controller", p.probeExecutable}};
         if (local) {
             tools.insert("codex-bridge", p.bridgeExecutable);
         }
@@ -93,7 +93,7 @@ namespace codexui::manager {
                     for (const auto& key : frontendTransports()) {
                         if (local ? has("codex-bridge", key) : key != "stdio") {
                             browser.append(key);
-                            if (has("codex-ui", key) && (key == "stdio" || has("codex-bridge-client", key))) {
+                            if (has("codex-ui", key) && (key == "stdio" || has("codex-controller", key))) {
                                 frontend.append(key);
                             }
                         }

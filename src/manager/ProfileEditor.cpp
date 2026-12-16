@@ -411,7 +411,7 @@ namespace codexui::manager {
             profile_.probeExecutable == defaults.probeExecutable) {
             discover->click();
         }
-        content->addWidget(UiStyle::makeLabel("CodexUI reports readiness for its stdio bridge. For a listening bridge, codex-bridge-client "
+        content->addWidget(UiStyle::makeLabel("CodexUI reports readiness for its stdio bridge. For a listening bridge, codex-controller "
                                               "checks readiness. Keep credentials outside profiles.",
                                               "meta",
                                               tools));

@@ -40,9 +40,9 @@ namespace codexui::manager {
         }
         Command frontendCommand(const Profile& p, const QString& program, const QString& prefix, bool probe) {
             Command c{program, {"--config-file", probe ? p.probeConfig : "/dev/null"}, {}, {}};
-            c.arguments << (probe ? QStringLiteral("codex-client") : prefix);
+            c.arguments << prefix;
             if (probe) {
-                c.arguments << "--json";
+                c.arguments << "--json" << "--events=false";
             }
             if (p.frontend.transport == "ws") {
                 c.arguments << "--bridge-websocket-endpoint" << p.frontend.webSocketPath;
@@ -199,7 +199,7 @@ namespace codexui::manager {
             ui.arguments << "remote" << "--exec" << QString::fromStdString(encoded);
         } else {
             plan.backends.push_back({"Bridge", p.bridge, p.unit("bridge"), bridge});
-            plan.probe = frontendCommand(p, p.probeExecutable, "codex-bridge-client", true);
+            plan.probe = frontendCommand(p, p.probeExecutable, "codex-controller", true);
         }
         ui.environment = {{"CODEXUI_PROFILE_ID", p.id},
                           {"CODEXUI_PROFILE_NAME", p.name},

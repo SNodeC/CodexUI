@@ -121,7 +121,7 @@ namespace {
                 std::cout << "codex-ui-" << t.toStdString() << " [OPTIONS]\n";
                 std::cout << (t == "unix" ? "codex-bridge" : "codex-bridge-" + t.toStdString()) << " [OPTIONS]\n";
                 if (t != "stdio") {
-                    std::cout << "codex-bridge-client-" << t.toStdString() << " [OPTIONS]\n";
+                    std::cout << "codex-controller-" << t.toStdString() << " [OPTIONS]\n";
                 }
             }
         } else if (mode == "probe" || mode == "provider") {
@@ -1351,7 +1351,10 @@ private slots:
                 QVERIFY(plan.ui.command.arguments.contains("--exec"));
                 QVERIFY(plan.child.command.arguments.contains("codex-bridge-stdio"));
             } else {
-                QVERIFY(plan.probe.arguments.contains("codex-bridge-client-" + transport));
+                QVERIFY(plan.probe.arguments.contains("codex-controller-" + transport));
+                QVERIFY(plan.probe.arguments.contains("--json"));
+                QVERIFY(plan.probe.arguments.contains("--events=false"));
+                QVERIFY(plan.instructions(p).contains(plan.probe.shell()));
             }
             if (transport != "unix") {
                 QVERIFY(plan.ui.command.arguments.contains("--disabled=true"));
@@ -1582,7 +1585,7 @@ private slots:
     }
     void rejectedCommandConfigurations_data() {
         QTest::addColumn<QString>("program");
-        for (const auto* name : {"codex-bridge", "codex-bridge-client", "codex-ui"}) {
+        for (const auto* name : {"codex-bridge", "codex-controller", "codex-ui"}) {
             QTest::newRow(name) << QString::fromLatin1(name);
         }
     }
@@ -1622,10 +1625,52 @@ private slots:
         }
     }
 
+    void installedTransportDiscovery_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("default-listener") << QStringLiteral("default");
+        QTest::newRow("custom-listener") << QStringLiteral("custom");
+        QTest::newRow("private-without-probe") << QStringLiteral("private");
+    }
+
+    void installedTransportDiscovery() {
+        QFETCH(QString, mode);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto profile = Profile::create();
+        profile.uiExecutable = CODEXMANAGER_UI_EXECUTABLE;
+        const auto probe = QStandardPaths::findExecutable(profile.probeExecutable);
+        if (mode == "private") {
+            profile.frontend.select("stdio");
+            profile.probeExecutable = directory.filePath("no probe");
+        } else {
+            QVERIFY(!probe.isEmpty());
+            if (mode == "custom") {
+                profile.probeExecutable = directory.filePath("custom probe");
+                QVERIFY(QFile::link(probe, profile.probeExecutable));
+            }
+            const auto saved = Profile::fromJson(profile.toJson());
+            QCOMPARE(saved.probeExecutable, profile.probeExecutable);
+            QCOMPARE(LaunchPlan::forProfile(saved).probe.program, profile.probeExecutable);
+        }
+        QJsonObject capabilities;
+        QObject owner;
+        ManagerController::discover(&owner, profile, [&](QJsonObject result) {
+            capabilities = std::move(result);
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(!capabilities.isEmpty(), 12000);
+        QVERIFY(capabilities.value("supported").toBool());
+        const auto transports = capabilities.value("frontend").toArray();
+        QVERIFY(transports.contains("stdio"));
+        QCOMPARE(transports.contains("unix"), mode != "private");
+        if (mode == "private") {
+            QCOMPARE(transports.size(), 1);
+        }
+    }
+
     void installedCommandConfigurations() {
         QTemporaryDir dir;
         const QString bridge = QStandardPaths::findExecutable("codex-bridge");
-        const QString probe = QStandardPaths::findExecutable("codex-bridge-client");
+        const QString probe = QStandardPaths::findExecutable("codex-controller");
         QVERIFY(!bridge.isEmpty());
         QVERIFY(!probe.isEmpty());
         const QString certificate = dir.filePath("certificate.pem");
@@ -1990,7 +2035,7 @@ private slots:
         for (auto* p : {&a, &b}) {
             p->bridgeExecutable = QStandardPaths::findExecutable("codex-bridge");
             p->appServerExecutable = QStandardPaths::findExecutable("codex");
-            p->probeExecutable = QStandardPaths::findExecutable("codex-bridge-client");
+            p->probeExecutable = QStandardPaths::findExecutable("codex-controller");
             p->uiExecutable = CODEXMANAGER_UI_EXECUTABLE;
         }
         const auto registry = dir.filePath("profiles.json");

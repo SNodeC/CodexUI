@@ -109,7 +109,7 @@
   "providerTransport": "stdio",
   "bridgeCommand": "codex-bridge",
   "appCommand": "codex",
-  "probeCommand": "codex-bridge-client",
+  "probeCommand": "codex-controller",
   "port": {
     "type": "integer",
     "minimum": 1,
