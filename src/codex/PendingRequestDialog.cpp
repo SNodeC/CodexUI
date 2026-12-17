@@ -2,6 +2,7 @@
 
 #include "codex/PendingRequestDialog.h"
 
+#include "codex/PendingRequestPolicy.h"
 #include "codex/ui/UiStyle.h"
 
 #include <QCheckBox>
@@ -21,17 +22,11 @@
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
-#include <map>
-#include <nlohmann/detail/json_pointer.hpp>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <qabstractbutton.h>
 #include <qcontainerfwd.h>
 #include <qlist.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qsizepolicy.h>

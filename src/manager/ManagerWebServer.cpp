@@ -6,6 +6,7 @@
 #include <Log.h>
 #include <core/SNodeC.h>
 #include <core/eventreceiver/ReadEventReceiver.h>
+#include <csignal>
 #include <exception>
 #include <express/legacy/in/Server.h>
 #include <express/middleware/BasicAuthentication.h>
@@ -14,12 +15,8 @@
 #include <express/tls/in/Server.h>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
 #include <net/config/ConfigInstance.h>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
-#include <signal.h>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <unistd.h>

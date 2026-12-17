@@ -55,7 +55,6 @@
 #include <qjsonvalue.h>
 #include <qlayoutitem.h>
 #include <qlist.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qsizepolicy.h>

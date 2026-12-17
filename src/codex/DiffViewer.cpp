@@ -44,7 +44,6 @@
 #include <qchar.h>
 #include <qcolor.h>
 #include <qfont.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qnumeric.h>
 #include <qoverload.h>

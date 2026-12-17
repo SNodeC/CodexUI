@@ -7,7 +7,7 @@
 
 #include <QString>
 #include <algorithm>
-#include <iterator>
+#include <cstring>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <qassert.h>
@@ -15,13 +15,11 @@
 #include <qchar.h>
 #include <qhash.h>
 #include <qlist.h>
-#include <qminmax.h>
 #include <qswap.h>
 #include <qtypeinfo.h>
 #include <qtypes.h>
 #include <qvariant.h>
 #include <ranges>
-#include <string.h>
 #include <string_view>
 #include <type_traits>
 #include <unordered_set>

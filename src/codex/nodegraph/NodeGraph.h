@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+// IWYU pragma: no_forward_declare codexui::nodegraph::NodeGraph::WriteAccess::InspectorImpact::AgentAppend
 namespace codexui::nodegraph {
 
 enum class NodeKind : std::uint8_t {

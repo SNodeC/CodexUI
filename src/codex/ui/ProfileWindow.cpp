@@ -7,6 +7,7 @@
 #include <QSettings>
 #include <QWindow>
 #include <QtCore/qobjectdefs.h>
+#include <qbytearray.h>
 #include <qtenvironmentvariables.h>
 #include <qwidget.h>
 

@@ -53,14 +53,10 @@
 #include <QUuid>
 #include <QVariant>
 #include <algorithm>
-#include <cmath>
 #include <compare>
 #include <cstdlib>
 #include <functional>
-#include <initializer_list>
 #include <limits>
-#include <map>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
 #include <qaccessible_base.h>
 #include <qaction.h>
@@ -76,7 +72,6 @@
 #include <qlist.h>
 #include <qlocale.h>
 #include <qmetatype.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qnumeric.h>
 #include <qpen.h>

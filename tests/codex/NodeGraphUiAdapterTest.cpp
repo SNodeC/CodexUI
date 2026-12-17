@@ -18,24 +18,16 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <compare>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
 #include <iostream>
-#include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
-#include <nlohmann/detail/iterators/iter_impl.hpp>
-#include <nlohmann/detail/iterators/iteration_proxy.hpp>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <ranges>
 #include <ratio>
@@ -2633,6 +2625,7 @@ bool projectsBoundedInspectorPagesFromCanonicalGraph() {
       return snapshot->requests;
     case InspectorProjection::Changes:
     case InspectorProjection::State:
+    case InspectorProjection::Timing:
     case InspectorProjection::Protocol:
       return InspectorPageSnapshot{};
     }

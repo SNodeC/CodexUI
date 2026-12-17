@@ -19,16 +19,25 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <chrono>
+#include <compare>
 #include <core/SNodeC.h>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
+#include <qcontainerfwd.h>
+#include <qlist.h>
+#include <qstring.h>
+#include <qswap.h>
+#include <qtenvironmentvariables.h>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {

@@ -12,7 +12,6 @@
 #include <QPixmap>
 #include <QSizePolicy>
 #include <algorithm>
-#include <initializer_list>
 #include <qbrush.h>
 #include <qcolor.h>
 #include <qfont.h>

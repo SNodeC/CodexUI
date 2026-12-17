@@ -13,9 +13,8 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QtCore/qobjectdefs.h>
-#include <map>
-#include <nlohmann/detail/json_ref.hpp>
-#include <qchar.h>
+#include <cstddef>
+#include <nlohmann/json.hpp>
 #include <qcombobox.h>
 #include <qlist.h>
 #include <qnamespace.h>

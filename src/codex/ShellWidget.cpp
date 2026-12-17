@@ -57,16 +57,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
-#include <initializer_list>
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <qbytearray.h>
 #include <qchar.h>
@@ -74,7 +71,6 @@
 #include <qfontmetrics.h>
 #include <qlist.h>
 #include <qmetatype.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qpoint.h>

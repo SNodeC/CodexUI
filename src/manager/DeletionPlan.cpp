@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
 #include "manager/DeletionPlan.h"
 
+#include "manager/Profile.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QtCore/qcompare.h>
 #include <qbytearray.h>
 #include <qchar.h>
 #include <qiodevice.h>

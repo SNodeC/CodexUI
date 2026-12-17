@@ -2,12 +2,12 @@
 
 #include "codex/nodegraph/ProtocolUpdater.h"
 
+#include "codex/nodegraph/NodeGraph.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
-#include <initializer_list>
-#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>

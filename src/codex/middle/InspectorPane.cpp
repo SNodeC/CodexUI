@@ -9,6 +9,7 @@
 #include "codex/middle/ConversationPresentation.h"
 #include "codex/ui/TimingPresentation.h"
 #include "codex/ui/UiStyle.h"
+#include "codex/ui/UiViewState.h"
 
 #include <QAbstractScrollArea>
 #include <QApplication>
@@ -47,9 +48,6 @@
 #include <array>
 #include <cctype>
 #include <climits>
-#include <initializer_list>
-#include <iterator>
-#include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <qaccessible.h>
@@ -85,6 +83,7 @@
 #include <variant>
 #include <vector>
 
+// IWYU pragma: no_forward_declare codexui::codex::middle::InspectorPane::RowViewport::PendingFocus
 namespace codexui::codex::middle {
 namespace {
 

@@ -18,7 +18,6 @@
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
 #include <array>
-#include <initializer_list>
 #include <qlayoutitem.h>
 #include <qmargins.h>
 #include <qnamespace.h>

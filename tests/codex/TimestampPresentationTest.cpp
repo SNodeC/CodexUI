@@ -30,17 +30,12 @@
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
 #include <cstdint>
+#include <ctime>
 #include <fstream>
-#include <functional>
-#include <initializer_list>
 #include <iostream>
-#include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <qaccessible_base.h>
 #include <qbytearrayview.h>
@@ -62,7 +57,6 @@
 #include <ranges>
 #include <string>
 #include <string_view>
-#include <time.h>
 #include <utility>
 #include <vector>
 

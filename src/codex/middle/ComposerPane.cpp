@@ -28,10 +28,7 @@
 #include <QUrl>
 #include <QUuid>
 #include <algorithm>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
-#include <qbytearray.h>
 #include <qchar.h>
 #include <qdialog.h>
 #include <qlayout.h>
@@ -39,7 +36,6 @@
 #include <qlist.h>
 #include <qmetatype.h>
 #include <qmimetype.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobjectdefs.h>
 #include <qplaintextedit.h>

@@ -2,6 +2,7 @@
 #include "manager/ProfileEditor.h"
 
 #include "manager/ManagerController.h"
+#include "manager/Profile.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -22,25 +23,23 @@
 #include <QTabWidget>
 #include <QtCore/qcompare.h>
 #include <QtCore/qobjectdefs.h>
-#include <initializer_list>
 #include <optional>
 #include <qabstractitemmodel.h>
-#include <qbytearray.h>
 #include <qchar.h>
-#include <qdebug.h>
 #include <qdialog.h>
 #include <qflags.h>
 #include <qframe.h>
+#include <qiterator.h>
+#include <qjsonobject.h>
+#include <qjsonvalue.h>
 #include <qlabel.h>
 #include <qlayout.h>
 #include <qlayoutitem.h>
 #include <qmap.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qstring.h>
 #include <qswap.h>
-#include <qtpreprocessorsupport.h>
 #include <qtypeinfo.h>
 #include <qvariant.h>
 #include <qwidget.h>

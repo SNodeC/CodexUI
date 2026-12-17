@@ -30,7 +30,6 @@
 #include <qbytearray.h>
 #include <qchar.h>
 #include <qmetatype.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qswap.h>
 #include <qtypeinfo.h>

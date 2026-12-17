@@ -32,7 +32,6 @@
 #include <git2/signature.h>
 #include <git2/tree.h>
 #include <git2/types.h>
-#include <initializer_list>
 #include <iostream>
 #include <qaccessible_base.h>
 #include <qbytearray.h>
@@ -43,7 +42,6 @@
 #include <qfont.h>
 #include <qiodevice.h>
 #include <qlist.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qrect.h>

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
 #include "manager/LaunchPlan.h"
 
+#include "manager/Profile.h"
+
 #include <QRegularExpression>
-#include <initializer_list>
 #include <qchar.h>
-#include <qminmax.h>
 #include <qtenvironmentvariables.h>
 #include <qtypeinfo.h>
+#include <string>
 #include <utils/CLI11.hpp>
 
 namespace codexui::manager {
@@ -98,7 +99,7 @@ namespace codexui::manager {
         Command check = command;
         check.arguments = name == "App-server" ? QStringList{"app-server", "--help"} : QStringList{"-S"} + check.arguments;
         if (name == "CodexUI") {
-            check.environment.insert("QT_QPA_PLATFORM", "offscreen");
+            check.environment.insert({{"QT_QPA_PLATFORM", "offscreen"}, {"LC_ALL", "C.UTF-8"}});
         }
         return onHost(host, check);
     }

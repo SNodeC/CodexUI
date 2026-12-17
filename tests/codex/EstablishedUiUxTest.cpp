@@ -17,6 +17,7 @@
 #include "codex/middle/MiddleTypes.h"
 #include "codex/middle/ThreadPane.h"
 #include "codex/nodegraph/NodeGraph.h"
+#include "codex/nodegraph/Value.h"
 #include "codex/ui/ExpandingPromptEditor.h"
 #include "codex/ui/NodeGraphUiAdapter.h"
 #include "codex/ui/UiStyle.h"
@@ -61,19 +62,13 @@
 #include <QUrl>
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
-#include <initializer_list>
 #include <iostream>
-#include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <qabstractbutton.h>
 #include <qabstractitemmodel.h>
@@ -96,7 +91,6 @@
 #include <qlayoutitem.h>
 #include <qlist.h>
 #include <qmargins.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qnumeric.h>
 #include <qobject.h>
