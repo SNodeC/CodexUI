@@ -27,7 +27,6 @@
 #include <algorithm>
 #include <dlfcn.h>
 #include <functional>
-#include <initializer_list>
 #include <iostream>
 #include <qaction.h>
 #include <qbytearray.h>
@@ -39,7 +38,6 @@
 #include <qiodevice.h>
 #include <qlist.h>
 #include <qmap.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qplaintextedit.h>

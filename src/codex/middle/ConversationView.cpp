@@ -3,6 +3,7 @@
 #include "codex/middle/ConversationView.h"
 
 #include "codex/middle/ConversationPresentation.h"
+#include "codex/middle/MiddleTypes.h"
 #include "codex/nodegraph/PromptText.h"
 #include "codex/ui/UiStyle.h"
 
@@ -25,11 +26,8 @@
 #include <QVariantAnimation>
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstdlib>
-#include <initializer_list>
-#include <iterator>
-#include <limits.h>
-#include <map>
 #include <nlohmann/json.hpp>
 #include <qabstractanimation.h>
 #include <qabstractitemmodel.h>

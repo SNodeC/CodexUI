@@ -15,10 +15,9 @@
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
 #include <cerrno>
-#include <map>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <qbytearray.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qtypes.h>

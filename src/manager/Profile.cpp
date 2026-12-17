@@ -17,15 +17,16 @@
 #include <QUrlQuery>
 #include <QUuid>
 #include <algorithm>
-#include <initializer_list>
+#include <qabstractsocket.h>
 #include <qbytearray.h>
 #include <qchar.h>
 #include <qfiledevice.h>
 #include <qiodevice.h>
 #include <qjsonvalue.h>
-#include <qminmax.h>
+#include <qlogging.h>
 #include <qnamespace.h>
 #include <qtypeinfo.h>
+#include <ranges>
 
 namespace codexui::manager {
     namespace {

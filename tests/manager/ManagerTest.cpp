@@ -44,12 +44,11 @@
 #include <QUrlQuery>
 #include <QtCore/qcompare.h>
 #include <algorithm>
-#include <functional>
-#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <qabstractitemmodel.h>
 #include <qaction.h>
 #include <qbytearray.h>
 #include <qbytearrayview.h>
@@ -60,7 +59,9 @@
 #include <qdebug.h>
 #include <qfiledevice.h>
 #include <qflags.h>
+#include <qfontmetrics.h>
 #include <qiodevice.h>
+#include <qiterator.h>
 #include <qjsonobject.h>
 #include <qjsonvalue.h>
 #include <qlist.h>
@@ -73,9 +74,11 @@
 #include <qpixmap.h>
 #include <qpoint.h>
 #include <qrect.h>
+#include <qregularexpression.h>
 #include <qsize.h>
 #include <qstring.h>
 #include <qstringalgorithms.h>
+#include <qstyle.h>
 #include <qswap.h>
 #include <qtenvironmentvariables.h>
 #include <qtest.h>

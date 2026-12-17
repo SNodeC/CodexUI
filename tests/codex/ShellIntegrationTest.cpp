@@ -7,22 +7,34 @@
 // clang-format on
 
 #include "AccessibilityEventProbe.h"
+#include "codex/AttachmentDraft.h"
 #include "codex/Configuration.h"
 #include "codex/FileSelectionDialog.h"
 #include "codex/FrontendSession.h"
 #include "codex/NewThreadDialog.h"
 #include "codex/PendingRequestDialog.h"
+#include "codex/PendingRequestPolicy.h"
 #include "codex/ShellWidget.h"
 #include "codex/ThreadBrowser.h"
+#include "codex/TurnSettingsPolicy.h"
 #include "codex/middle/ComposerPane.h"
 #include "codex/middle/ConversationCards.h"
+#include "codex/middle/ConversationItemModel.h"
 #include "codex/middle/ConversationView.h"
 #include "codex/middle/InspectorPane.h"
+#include "codex/middle/MiddleTypes.h"
 #include "codex/middle/ThreadPane.h"
+#include "codex/nodegraph/EventFd.h"
+#include "codex/nodegraph/Messages.h"
+#include "codex/nodegraph/NodeGraph.h"
+#include "codex/nodegraph/ProtocolUpdater.h"
+#include "codex/nodegraph/ThreadChannels.h"
+#include "codex/nodegraph/Value.h"
 #include "codex/nodegraph/WorkerLogic.h"
 #include "codex/ui/ExpandingPromptEditor.h"
 #include "codex/ui/NodeGraphUiAdapter.h"
 #include "codex/ui/UiStyle.h"
+#include "codex/ui/UiViewState.h"
 
 #include <QAccessible>
 #include <QAction>
@@ -63,6 +75,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -70,38 +83,10 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
-#include <optional>
-#include <ranges>
-#include <string>
-#include <string_view>
-#include <thread>
-#include <unordered_set>
-#include <utility>
-#include <variant>
-#include <vector>
-
-#include "codex/AttachmentDraft.h"
-#include "codex/PendingRequestPolicy.h"
-#include "codex/TurnSettingsPolicy.h"
-#include "codex/UiStatus.h"
-#include "codex/middle/ConversationItemModel.h"
-#include "codex/middle/MiddleTypes.h"
-#include "codex/nodegraph/EventFd.h"
-#include "codex/nodegraph/Messages.h"
-#include "codex/nodegraph/NodeGraph.h"
-#include "codex/nodegraph/ProtocolUpdater.h"
-#include "codex/nodegraph/ThreadChannels.h"
-#include "codex/nodegraph/Value.h"
-#include "codex/ui/UiViewState.h"
-#include <array>
-#include <cmath>
-#include <initializer_list>
-#include <iterator>
 #include <map>
 #include <memory>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
+#include <optional>
 #include <qabstractbutton.h>
 #include <qabstractscrollarea.h>
 #include <qabstractslider.h>
@@ -115,7 +100,6 @@
 #include <qitemselectionmodel.h>
 #include <qlist.h>
 #include <qmetatype.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qpalette.h>
@@ -138,8 +122,16 @@
 #include <qtypes.h>
 #include <qvariant.h>
 #include <qwidget.h>
+#include <ranges>
 #include <span>
+#include <string>
+#include <string_view>
+#include <thread>
 #include <type_traits>
+#include <unordered_set>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace codexui::codex {
 

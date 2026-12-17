@@ -7,7 +7,6 @@
 #include <optional>
 #include <qcontainerfwd.h>
 #include <qlist.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qswap.h>
 #include <qtypes.h>

@@ -12,7 +12,6 @@
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
 #include <cstddef>
-#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>

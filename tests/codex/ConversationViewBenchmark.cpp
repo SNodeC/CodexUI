@@ -47,8 +47,6 @@
 #include "codex/middle/ConversationPresentation.h"
 #include "codex/middle/MiddleTypes.h"
 
-#include <functional>
-#include <initializer_list>
 #include <qabstractitemview.h>
 #include <qabstractslider.h>
 #include <qbytearray.h>
@@ -58,7 +56,6 @@
 #include <qitemselectionmodel.h>
 #include <qjsonvalue.h>
 #include <qlist.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qobjectdefs.h>

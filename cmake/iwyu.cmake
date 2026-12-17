@@ -16,6 +16,8 @@ if(iwyu_path)
             --quoted_includes_first
             -Xiwyu
             --max_line_length=160
+            -Xiwyu
+            "--mapping_file=${CMAKE_CURRENT_LIST_DIR}/iwyu.imp"
         )
     endif()
 else()

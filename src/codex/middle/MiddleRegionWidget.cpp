@@ -38,13 +38,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <initializer_list>
+#include <qabstractbutton.h>
 #include <qabstractitemmodel.h>
 #include <qabstractitemview.h>
 #include <qbrush.h>
 #include <qbytearrayview.h>
 #include <qchar.h>
 #include <qcolor.h>
+#include <qflags.h>
 #include <qfont.h>
 #include <qfontmetrics.h>
 #include <qicon.h>

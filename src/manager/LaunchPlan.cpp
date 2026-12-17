@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
 #include "manager/LaunchPlan.h"
 
+#include "manager/Profile.h"
+
 #include <QRegularExpression>
-#include <initializer_list>
 #include <qchar.h>
-#include <qminmax.h>
 #include <qtenvironmentvariables.h>
 #include <qtypeinfo.h>
+#include <string>
 #include <utils/CLI11.hpp>
 
 namespace codexui::manager {

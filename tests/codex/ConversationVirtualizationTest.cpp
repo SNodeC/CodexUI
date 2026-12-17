@@ -47,10 +47,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <functional>
-#include <initializer_list>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -70,13 +67,13 @@
 #include <qitemselectionmodel.h>
 #include <qjsonvalue.h>
 #include <qlist.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qobjectdefs.h>
 #include <qpixmap.h>
 #include <qpoint.h>
 #include <qrect.h>
+#include <qrgb.h>
 #include <qsize.h>
 #include <qstring.h>
 #include <qswap.h>

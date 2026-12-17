@@ -14,6 +14,7 @@
 #include <ai/openai/codex/frontend/CodexBridge.h>
 #include <ai/openai/codex/frontend/client/ClientConnection.h>
 #include <ai/openai/codex/frontend/client/StreamSocketContextFactory.h>
+#include <cstdlib>
 #if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
 #include <ai/openai/codex/frontend/client/WebSocketClient.h>
 #endif
@@ -49,22 +50,16 @@
 #include <array>
 #include <cctype>
 #include <chrono>
-#include <cmath>
 #include <compare>
-#include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <initializer_list>
 #include <iostream>
 #include <map>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
-#include <sys/wait.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>

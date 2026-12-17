@@ -4,6 +4,7 @@
 #include <QLockFile>
 #include <functional>
 #include <memory>
+#include <qiodevice.h>
 #include <qobject.h>
 #include <qstring.h>
 

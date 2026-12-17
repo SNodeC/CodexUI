@@ -2,6 +2,8 @@
 #include "manager/ManagerController.h"
 
 #include "manager/DeletionPlan.h"
+#include "manager/LaunchPlan.h"
+#include "manager/Profile.h"
 #include "manager/ProfileRuntime.h"
 
 #include <QCoreApplication>
@@ -12,12 +14,15 @@
 #include <QtCore/qcompare.h>
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
-#include <functional>
 #include <memory>
+#include <qchar.h>
+#include <qdebug.h>
+#include <qiterator.h>
 #include <qjsonvalue.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qtypeinfo.h>
+#include <ranges>
+#include <type_traits>
 #include <utility>
 
 namespace codexui::manager {

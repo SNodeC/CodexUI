@@ -51,11 +51,8 @@
 #include <functional>
 #include <git2/repository.h>
 #include <git2/types.h>
-#include <initializer_list>
 #include <iostream>
-#include <iterator>
 #include <memory>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <qabstractslider.h>
@@ -191,6 +188,7 @@ struct WindowedInspectorData final {
       break;
     case ui::InspectorProjection::Changes:
     case ui::InspectorProjection::State:
+    case ui::InspectorProjection::Timing:
     case ui::InspectorProjection::Protocol:
       return {};
     }
@@ -256,6 +254,7 @@ struct WindowedInspectorData final {
       break;
     case ui::InspectorProjection::Changes:
     case ui::InspectorProjection::State:
+    case ui::InspectorProjection::Timing:
     case ui::InspectorProjection::Protocol:
       break;
     }
@@ -307,6 +306,7 @@ struct AdapterInspectorData final {
       return 2;
     case ui::InspectorProjection::Changes:
     case ui::InspectorProjection::State:
+    case ui::InspectorProjection::Timing:
     case ui::InspectorProjection::Protocol:
       return std::nullopt;
     }
@@ -340,6 +340,7 @@ struct AdapterInspectorData final {
       break;
     case ui::InspectorProjection::Changes:
     case ui::InspectorProjection::State:
+    case ui::InspectorProjection::Timing:
     case ui::InspectorProjection::Protocol:
       break;
     }
@@ -378,6 +379,7 @@ struct AdapterInspectorData final {
       break;
     case ui::InspectorProjection::Changes:
     case ui::InspectorProjection::State:
+    case ui::InspectorProjection::Timing:
     case ui::InspectorProjection::Protocol:
       return;
     }

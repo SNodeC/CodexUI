@@ -13,6 +13,8 @@
 #include <qcoreapplication.h>
 #include <qguiapplication.h>
 #include <qstring.h>
+
+class QIODevice;
 // clang-format on
 
 int main(int argc, char* argv[]) {

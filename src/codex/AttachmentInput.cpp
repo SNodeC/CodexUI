@@ -20,7 +20,6 @@
 #include <qiodevice.h>
 #include <qlist.h>
 #include <qmimetype.h>
-#include <qminmax.h>
 #include <qswap.h>
 #include <qvariant.h>
 #include <ranges>

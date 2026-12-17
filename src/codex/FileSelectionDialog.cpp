@@ -19,8 +19,6 @@
 #include <QTreeWidget>
 #include <algorithm>
 #include <iterator>
-#include <map>
-#include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
 #include <qabstractitemview.h>
 #include <qaction.h>
@@ -30,7 +28,6 @@
 #include <qicon.h>
 #include <qmetatype.h>
 #include <qmimetype.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qobjectdefs.h>
 #include <qstringalgorithms.h>

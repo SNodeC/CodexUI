@@ -16,7 +16,6 @@
 #include <QScrollArea>
 #include <QtCore/qobjectdefs.h>
 #include <algorithm>
-#include <initializer_list>
 #include <qdialog.h>
 #include <qnamespace.h>
 #include <qrect.h>

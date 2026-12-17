@@ -22,13 +22,11 @@
 #include <Sonnet/Speller>
 #include <algorithm>
 #include <cmath>
-#include <initializer_list>
 #include <qaction.h>
 #include <qchar.h>
 #include <qcolor.h>
 #include <qfontmetrics.h>
 #include <qmap.h>
-#include <qminmax.h>
 #include <qnamespace.h>
 #include <qpoint.h>
 #include <qrect.h>
