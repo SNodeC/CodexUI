@@ -96,6 +96,19 @@
 
 using namespace codexui::manager;
 namespace {
+    void startConfigurationCheck(QProcess& process, const Component& component) {
+        const auto check = component.configurationCheck();
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("LC_ALL", "C");
+        for (const auto& [key, value] : check.environment.asKeyValueRange()) {
+            environment.insert(key, value);
+        }
+        process.setProcessEnvironment(environment);
+        process.setWorkingDirectory(check.workingDirectory);
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(check.program, check.arguments);
+    }
+
     void writeFile(const QString& path, const QByteArray& data, bool executable = false) {
         QFile f(path);
         if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size()) {
@@ -1400,9 +1413,8 @@ private slots:
         running.start(invocation.first(), invocation.mid(1));
         QVERIFY(running.waitForReadyRead());
         QCOMPARE(running.readLine().trimmed().toLongLong(), running.processId());
-        const auto inspection = owner.configurationCheck();
         QProcess checking;
-        checking.start(inspection.program, inspection.arguments);
+        startConfigurationCheck(checking, owner);
         QVERIFY(checking.waitForFinished());
         QVERIFY(owner.acceptsConfiguration(checking.exitCode(), QString::fromUtf8(checking.readAllStandardOutput())));
 
@@ -1573,10 +1585,8 @@ private slots:
                 profile.browser.host = profile.browser.bindHost = "::1";
             }
             const auto component = LaunchPlan::forProfile(profile).backends.last();
-            const auto check = component.configurationCheck();
             QProcess process;
-            process.setProcessChannelMode(QProcess::MergedChannels);
-            process.start(check.program, check.arguments);
+            startConfigurationCheck(process, component);
             QVERIFY(process.waitForFinished(10000));
             const auto output = QString::fromUtf8(process.readAllStandardOutput());
             QVERIFY2(component.acceptsConfiguration(process.exitCode(), output), qPrintable(output));
@@ -1593,15 +1603,19 @@ private slots:
         QFETCH(QString, program);
         const auto executable = program == "codex-ui" ? QString(CODEXMANAGER_UI_EXECUTABLE) : QStandardPaths::findExecutable(program);
         QVERIFY(!executable.isEmpty());
-        const Component component{program, Host{}, {}, {executable, {"--config-file", "/dev/null", program + "-unavailable"}, {}, {}}};
-        const auto check = component.configurationCheck();
+        const auto plan = LaunchPlan::forProfile(Profile::create());
+        Component component = program == "codex-ui"       ? plan.ui
+                              : program == "codex-bridge" ? plan.backends.last()
+                                                          : Component{"Probe", {}, {}, plan.probe};
+        component.command.program = executable;
+        component.command.arguments = {"--config-file", "/dev/null", program + "-unavailable"};
         QProcess process;
-        process.setProcessChannelMode(QProcess::MergedChannels);
-        process.start(check.program, check.arguments);
+        startConfigurationCheck(process, component);
         QVERIFY(process.waitForFinished(10000));
         const auto output = QString::fromUtf8(process.readAllStandardOutput());
         QVERIFY(output.contains(program + "-unavailable"));
         QVERIFY(output.contains("snodec.config.comment-meta"));
+        QVERIFY(!output.contains("Detected locale"));
         QVERIFY(!component.acceptsConfiguration(process.exitCode(), output));
     }
     void inheritedBridgeDescriptors() {
@@ -1609,19 +1623,21 @@ private slots:
         auto p = Profile::create();
         p.bridgeExecutable = QStandardPaths::findExecutable("codex-bridge");
         p.bridgeConfig = dir.filePath("bridge.conf");
-        const auto inspect = [&](const Component& component) {
-            const auto check = component.configurationCheck();
+        const auto verifyRejected = [](const Component& component) {
             QProcess process;
-            process.start(check.program, check.arguments);
-            const bool finished = process.waitForFinished(5000);
-            return finished && component.acceptsConfiguration(process.exitCode(), QString::fromUtf8(process.readAllStandardOutput()));
+            startConfigurationCheck(process, component);
+            QVERIFY(process.waitForFinished(5000));
+            const auto output = QString::fromUtf8(process.readAllStandardOutput());
+            QVERIFY2(output.startsWith("#@ snodec.meta begin document\n"), qPrintable(output.left(300)));
+            QVERIFY(output.contains("snodec.config.comment-meta"));
+            QVERIFY(!component.acceptsConfiguration(process.exitCode(), output));
         };
         writeFile(p.bridgeConfig, "codex-bridge-stdio.disabled=false\n");
-        QVERIFY(!inspect(LaunchPlan::forProfile(p).backends.last()));
+        verifyRejected(LaunchPlan::forProfile(p).backends.last());
         p.frontend.select("stdio");
         for (const auto* setting : {"input-fd=8", "output-fd=2", "ownership=\"borrow\""}) {
             writeFile(p.bridgeConfig, QByteArray("codex-bridge-stdio.local.") + setting + "\n");
-            QVERIFY(!inspect(LaunchPlan::forProfile(p).child));
+            verifyRejected(LaunchPlan::forProfile(p).child);
         }
     }
 
@@ -1702,13 +1718,8 @@ private slots:
                     components.push_back({"Probe", Host{}, {}, plan.probe});
                 }
                 for (const auto& component : components) {
-                    const auto check = component.configurationCheck();
                     QProcess process;
-                    auto env = QProcessEnvironment::systemEnvironment();
-                    env.insert("QT_QPA_PLATFORM", "offscreen");
-                    process.setProcessEnvironment(env);
-                    process.setProcessChannelMode(QProcess::MergedChannels);
-                    process.start(check.program, check.arguments);
+                    startConfigurationCheck(process, component);
                     QVERIFY2(process.waitForFinished(50000),
                              qPrintable(transport + '/' + provider + '/' + component.name + ": " + process.errorString()));
                     const auto output = process.readAllStandardOutput();
