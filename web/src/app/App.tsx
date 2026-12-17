@@ -1384,8 +1384,17 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
         {answering && <AsyncQuestionDialog session={session} card={answering.card} presentationKey={answering.presentationKey} onClose={() => setAnswering(undefined)} />}
         {turnRemoval && <TurnRemovalSurface session={session} target={turnRemoval} onRequestForkWithOptions={onRequestForkWithOptions} onClose={() => setTurnRemoval(undefined)} onConfirm={() => setTurnRemoval({...turnRemoval, stage: "confirm"})} />}
         <div className="conversation-heading"><span className="eyebrow">CONVERSATION</span>
-            <div className={`conversation-heading-actions${paneControls ? " responsive" : ""}`}>
-                {paneControls && <div className="responsive-pane-controls">{paneControls}</div>}
+            {paneControls && <div className="responsive-pane-controls">{paneControls}</div>}
+            <div className="conversation-heading-actions">
+                <div className="checkpoint-categories" role="group" aria-label="Checkpoint categories">
+                    {allCheckpointCategories.map(category => {
+                        const {label, icon} = CheckpointCategories[category];
+                        return <button key={category} value={category} data-tooltip={label} title={label} aria-label={label} aria-pressed={checkpointScope.includes(category)}
+                            onClick={() => setCheckpointScope(current => current.includes(category)
+                                ? current.filter(item => item !== category)
+                                : current.length + 1 === allCheckpointCategories.length ? [] : [...current, category])}>{icon}</button>;
+                    })}
+                </div>
                 <div className="conversation-view-controls" aria-label="Conversation presentation">
                     <button className={presentation.showReasoning ? "active" : ""} aria-label={presentation.showReasoning ? "Hide reasoning cards" : "Show reasoning cards"} data-tooltip={presentation.showReasoning ? "Hide reasoning cards" : "Show reasoning cards"} aria-pressed={presentation.showReasoning} onClick={() => updatePresentation({showReasoning: !presentation.showReasoning})}><PresentationIcon kind="reasoning" /></button>
                     <button className={presentation.showCodexUpdates ? "active" : ""} aria-label={presentation.showCodexUpdates ? "Hide Codex update cards" : "Show Codex update cards"} data-tooltip={presentation.showCodexUpdates ? "Hide Codex update cards" : "Show Codex update cards"} aria-pressed={presentation.showCodexUpdates} onClick={() => updatePresentation({showCodexUpdates: !presentation.showCodexUpdates})}><PresentationIcon kind="updates" /></button>
@@ -1394,23 +1403,11 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
                     <button className={presentation.imagesInitiallyExpanded ? "active" : ""} aria-label={presentation.imagesInitiallyExpanded ? "New image cards start expanded" : "New image cards start collapsed"} data-tooltip={presentation.imagesInitiallyExpanded ? "New image cards start expanded" : "New image cards start collapsed"} aria-pressed={presentation.imagesInitiallyExpanded} onClick={() => updatePresentation({imagesInitiallyExpanded: !presentation.imagesInitiallyExpanded})}><PresentationIcon kind="image" /></button>
                 </div>
             </div>
-            <div className="conversation-lockup"><div className="thread-heading-context"><h1>{thread?.title ?? (projectionId === DraftThreadId ? snapshot.newThreadDraft?.name || "New thread" : "Select a thread")}</h1>
-                {thread && <span className={`conversation-state ${statusTone(thread.status)}`}>{displayStatus(thread.status)}</span>}
-                </div>
-                <button className="thread-workspace" disabled={!thread || session.workspaceChangeUnavailable(projectionId, presentationKey) !== ""} title={`${thread?.cwd || "Workspace not reported"}\n${session.workspaceChangeUnavailable(projectionId, presentationKey) || "Change workspace…"}`} aria-label={`Thread workspace: ${thread?.cwd || "Workspace not reported"}`} onClick={() => onRequestWorkspace({threadId: projectionId, presentationKey})}>{thread?.cwd || "Workspace not reported"}</button>
-                {!thread && <p className="conversation-meta">{projectionId === DraftThreadId ? `${snapshot.newThreadDraft?.workspace ?? ""} | Send a message to create this thread.` : "Choose a thread from the left."}</p>}
-                <div className="conversation-facts"><TokenUsage content={usage} />
-                {thread && <button className="thread-timing" onClick={() => onInspect("timing", {threadId: projectionId})} aria-label="Thread timing" title={timingDetails(protocolTimes(thread.raw, "Thread"))}>◷</button>}
-                {thread?.lastActivityAt !== undefined && <p className="conversation-activity">{lastActivityText(thread.lastActivityAt)}</p>}</div>
-                <div className="checkpoint-controls">
-                    <div className="checkpoint-categories" role="group" aria-label="Checkpoint categories">
-                        {allCheckpointCategories.map(category => {
-                            const {label, icon} = CheckpointCategories[category];
-                            return <button key={category} value={category} data-tooltip={label} title={label} aria-label={label} aria-pressed={checkpointScope.includes(category)}
-                                onClick={() => setCheckpointScope(current => current.includes(category)
-                                    ? current.filter(item => item !== category)
-                                    : current.length + 1 === allCheckpointCategories.length ? [] : [...current, category])}>{icon}</button>;
-                        })}
+            <div className="conversation-lockup">
+                <div className="thread-heading-context">
+                    <div className="thread-identity">
+                        <h1>{thread?.title ?? (projectionId === DraftThreadId ? snapshot.newThreadDraft?.name || "New thread" : "Select a thread")}</h1>
+                        {thread && <span className={`conversation-state ${statusTone(thread.status)}`}>{displayStatus(thread.status)}</span>}
                     </div>
                     <div className="turn-navigation" aria-label="Checkpoint navigation">
                         <button aria-label="Previous checkpoint; current checkpoint opening when inside it" data-tooltip="Previous checkpoint / checkpoint opening" disabled={!previous} onClick={() => navigateTo(previous)}>↑</button>
@@ -1436,6 +1433,11 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
                         </div>
                     </div>
                 </div>
+                <button className="thread-workspace" disabled={!thread || session.workspaceChangeUnavailable(projectionId, presentationKey) !== ""} title={`${thread?.cwd || "Workspace not reported"}\n${session.workspaceChangeUnavailable(projectionId, presentationKey) || "Change workspace…"}`} aria-label={`Thread workspace: ${thread?.cwd || "Workspace not reported"}`} onClick={() => onRequestWorkspace({threadId: projectionId, presentationKey})}>{thread?.cwd || "Workspace not reported"}</button>
+                {!thread && <p className="conversation-meta">{projectionId === DraftThreadId ? `${snapshot.newThreadDraft?.workspace ?? ""} | Send a message to create this thread.` : "Choose a thread from the left."}</p>}
+                <div className="conversation-facts"><TokenUsage content={usage} />
+                {thread && <button className="thread-timing" onClick={() => onInspect("timing", {threadId: projectionId})} aria-label="Thread timing" title={timingDetails(protocolTimes(thread.raw, "Thread"))}>◷</button>}
+                {thread?.lastActivityAt !== undefined && <p className="conversation-activity">{lastActivityText(thread.lastActivityAt)}</p>}</div>
             </div>
         </div>
         <div className={`conversation-scroll${threadTransitionActive ? " thread-loading" : ""}`} ref={scroll}

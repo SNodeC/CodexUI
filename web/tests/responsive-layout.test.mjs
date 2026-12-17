@@ -84,7 +84,7 @@ test("thread hierarchy exposes selected tree-item semantics", () => {
     assert.match(threadTree, /title="Accessible child[^"]*Thread ID: thread-2[^"]*Parent: Accessible thread"/u);
     assert.match(markup, /<span class="thread-title">Accessible thread<\/span><\/button>/u);
     assert.match(markup, /class="conversation-lockup"[\s\S]*Last activity:/u);
-    assert.match(markup, /<h1>Accessible thread<\/h1>\s*<span class="conversation-state success">completed<\/span><\/div>[\s\S]*class="thread-workspace"[\s\S]*class="checkpoint-controls"/u);
+    assert.match(markup, /<h1>Accessible thread<\/h1>\s*<span class="conversation-state success">completed<\/span><\/div>[\s\S]*class="turn-navigation"[\s\S]*class="thread-workspace"/u);
     session.dispose();
 });
 

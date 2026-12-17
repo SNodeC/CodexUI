@@ -18,16 +18,9 @@ Start with the [native or browser first run](../../README.md#first-run). This pa
 
 ### Finding checkpoints
 
-Use the six buttons below the workspace and token count to filter checkpoints.
-With no buttons selected, **All checkpoints** includes every visible category.
-Click **✓ Final answers** to jump between final answers. Add **⚑ Turn openings**
-to include the start of each turn too. Deselect the last active button or
-select all six to return to **All checkpoints** with every button unchecked.
+Use the six buttons in the **Conversation** heading, to the left of the visibility controls, to filter checkpoints. With no buttons selected, **All checkpoints** includes every visible category. Click **✓ Final answers** to navigate between final answers. Add **⚑ Turn openings** to include the start of each turn too. Deselect the last active button or select all six to return to **All checkpoints** with every button unchecked.
 
-The arrows and dropdown use the same filter. Open the dropdown to jump directly
-to a loaded checkpoint. Filtering leaves the conversation cards, **First turn**
-and **Latest output** unchanged. In a narrow pane the controls wrap onto
-separate lines.
+The arrows and dropdown beside the thread title use the same filter. Open the dropdown to jump directly to a loaded checkpoint. Filtering leaves the conversation cards, **First turn** and **Latest output** unchanged. In a narrow pane the controls wrap onto separate lines.
 
 ## Known limitations
 

@@ -1072,8 +1072,8 @@ async function checkNavigationHeader(devTools) {
     await devTools.evaluate(`document.querySelector('.checkpoint-categories button:last-child').focus()`);
     await devTools.call("Input.dispatchKeyEvent", {type: "keyDown", key: "Tab", windowsVirtualKeyCode: 9});
     await devTools.call("Input.dispatchKeyEvent", {type: "keyUp", key: "Tab", windowsVirtualKeyCode: 9});
-    const headerKeyboardOrder = await devTools.evaluate(`document.activeElement?.getAttribute('aria-label') === 'Previous checkpoint; current checkpoint opening when inside it'`);
-    assert.equal(headerKeyboardOrder, true, "Tab proceeds from checkpoint filters to adjacent navigation");
+    const headerKeyboardOrder = await devTools.evaluate(`document.activeElement === document.querySelector('.conversation-view-controls button')`);
+    assert.equal(headerKeyboardOrder, true, "Tab proceeds from checkpoint filters to the adjacent visibility controls");
     await devTools.evaluate(`(async()=>{const socket=globalThis.codexuiApplicationProfile.socket,threadId=socket.sent.filter(message=>message.payload?.method==='thread/resume').at(-1).payload.params.threadId;socket.receive({kind:'appserver',payload:{method:'thread/name/updated',params:{threadId,threadName:'A long thread name that must yield space to navigation and workspace Copy '.repeat(6)}}});await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));})()`);
     const navigationGeometry = [];
     for (const deviceScaleFactor of [1, 1.25, 1.5, 2]) {
@@ -1082,29 +1082,32 @@ async function checkNavigationHeader(devTools) {
             await devTools.evaluate(`new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))`);
             const geometry = await devTools.evaluate(`(()=>{
                 const rect=selector=>document.querySelector(selector).getBoundingClientRect();
-                const row=rect('.checkpoint-controls'), title=rect('.thread-heading-context h1'), status=rect('.conversation-state');
+                const row=rect('.thread-heading-context'), title=rect('.thread-heading-context h1'), status=rect('.conversation-state');
                 const workspace=rect('.thread-workspace'), facts=rect('.conversation-facts'), copy=rect('.thread-workspace-copy');
                 const filters=[...document.querySelectorAll('.checkpoint-categories button')].map(button=>button.getBoundingClientRect());
                 const buttons=[...document.querySelectorAll('.turn-navigation button')].filter(button=>!button.closest('.menu-popover'));
                 const nav=buttons.map(button=>button.getBoundingClientRect());
                 const ordered=items=>items.every((item,i)=>item.width>=24 && item.left>=row.left-1 && item.right<=row.right+1
                     && Math.abs(item.top-items[0].top)<=1 && (!i||items[i-1].right<=item.left));
-                const wrapped=filters[0].bottom<=nav[0].top;
-                return {overflow:document.documentElement.scrollWidth-innerWidth, labelClear:rect('.eyebrow').bottom<=title.top+1,
+                const visibility=rect('.conversation-view-controls button'), label=rect('.conversation-heading > .eyebrow');
+                const wrapped=Math.abs(filters[0].top-visibility.top)>1;
+                return {overflow:document.documentElement.scrollWidth-innerWidth, labelClear:label.bottom<=title.top+1 && (label.bottom<=filters[0].top || label.right<=filters[0].left),
                     titleVisible:title.width>=16 && title.right<=status.left && Math.abs(title.top+title.height/2-status.top-status.height/2)<=1,
                     workspaceBelowTitle:workspace.top>=title.bottom && Math.abs(workspace.left-title.left)<=1,
-                    controlsBelowMetadata:row.top>=Math.max(workspace.bottom,facts.bottom),
-                    categories:filters.length===6 && ordered(filters) && Math.abs(filters[0].left-title.left)<=1,
+                    controlsAboveMetadata:row.bottom<=Math.min(workspace.top,facts.top) && Math.max(visibility.bottom,filters[0].bottom)<=row.top,
+                    categories:filters.length===6 && ordered(filters) && filters.every((item,i)=>item.width===visibility.width
+                        && item.height===visibility.height && (!i||item.left===filters[i-1].right)),
                     turnsBeforeThreadEnds:buttons.map(button=>button.textContent).join('|')==='↑|Turn openings|↓|↥|↧|' && ordered(nav),
                     copyAfterNavigation:copy.left>nav[4].right && Math.abs(copy.right-row.right)<=1,
                     groupGap:nav[3].left-nav[2].right===8,
-                    adapted:wrapped || (nav[0].left>filters.at(-1).right && Math.abs(nav[0].top-filters[0].top)<=1),
+                    adapted:wrapped ? filters[0].bottom<=visibility.top || filters[0].top>=visibility.bottom : visibility.left-filters.at(-1).right===8,
+                    inline:status.right<nav[0].left && Math.abs(title.top+title.height/2-nav[0].top-nav[0].height/2)<=1,
                     wrapped};
             })()`);
             navigationGeometry.push({width, deviceScaleFactor, ...geometry});
             assert.deepEqual(geometry, {overflow: 0, labelClear: true, titleVisible: true, workspaceBelowTitle: true,
-                controlsBelowMetadata: true, categories: true, turnsBeforeThreadEnds: true, copyAfterNavigation: true, groupGap: true,
-                adapted: true, wrapped: width <= 521}, `Navigation header at ${width}px, DPR ${deviceScaleFactor}`);
+                controlsAboveMetadata: true, categories: true, turnsBeforeThreadEnds: true, copyAfterNavigation: true, groupGap: true,
+                adapted: true, inline: width > 360, wrapped: width === 320 || width === 521}, `Navigation header at ${width}px, DPR ${deviceScaleFactor}`);
             if (process.env.CODEXUI_TEST_EVIDENCE_DIR && [1280, 320].includes(width)) {
                 const screenshot = await devTools.call("Page.captureScreenshot", {format: "png"});
                 await writeFile(join(process.env.CODEXUI_TEST_EVIDENCE_DIR, `browser-checkpoints-${deviceScaleFactor}-${width}.png`), Buffer.from(screenshot.data, "base64"));
@@ -1115,10 +1118,10 @@ async function checkNavigationHeader(devTools) {
     await waitUntil(devTools, `matchMedia('(pointer: coarse)').matches`, "touch navigation");
     let touchNavigation;
     for (const font of ["", "DejaVu Sans", "monospace"]) {
-        await devTools.evaluate(`(()=>{const group=document.querySelector('.checkpoint-controls');group.style.fontFamily=${JSON.stringify(font)};})()`);
+        await devTools.evaluate(`(()=>{const group=document.querySelector('.conversation-heading');group.style.fontFamily=${JSON.stringify(font)};})()`);
         const {diagnostics, ...measurement} = await devTools.evaluate(`(async()=>{
-            const group=document.querySelector('.checkpoint-controls');
-            const buttons=[...group.querySelectorAll('button')].filter(button=>!button.closest('.menu-popover'));
+            const group=document.querySelector('.conversation-heading');
+            const buttons=[...group.querySelectorAll('.checkpoint-categories button, .conversation-view-controls button, .turn-navigation button')].filter(button=>!button.closest('.menu-popover'));
             const bounds=()=>group.getBoundingClientRect();
             const height=bounds().height;
             const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
@@ -1147,7 +1150,7 @@ async function checkNavigationHeader(devTools) {
             contained: true, endpointsTogether: true, hitTargets: true, readingSpace: true, promptVisible: true}, `${font}: ${diagnostics}`);
         touchNavigation = measurement;
     }
-    await devTools.evaluate(`document.querySelector('.checkpoint-controls').style.fontFamily=''`);
+    await devTools.evaluate(`document.querySelector('.conversation-heading').style.fontFamily=''`);
     if (process.env.CODEXUI_TEST_EVIDENCE_DIR) {
         const screenshot = await devTools.call("Page.captureScreenshot", {format: "png"});
         await writeFile(join(process.env.CODEXUI_TEST_EVIDENCE_DIR, "browser-checkpoints-touch.png"), Buffer.from(screenshot.data, "base64"));

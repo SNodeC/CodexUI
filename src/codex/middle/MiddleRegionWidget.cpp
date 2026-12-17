@@ -201,11 +201,9 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   center->setSpacing(0);
   auto *context = new QHBoxLayout;
   context->setContentsMargins(14, 0, 14, 0);
-  context->addStrut(24);
+  context->setSpacing(0);
   auto *sectionTitle = makeLabel(QStringLiteral("CONVERSATION"), "panelHeader");
-  sectionTitle->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-  context->addWidget(sectionTitle);
-  context->addStretch();
+  sectionTitle->setMinimumHeight(presentation::CardHeaderMetrics::LineHeight);
   const QSettings settings;
   const auto headerButton = [](const char* name, const char* text = "", const char* description = "") {
       auto* button = new QToolButton;
@@ -242,6 +240,8 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   auto* categories = new QButtonGroup(this);
   categories->setExclusive(false);
   auto* switches = new QHBoxLayout;
+  switches->setSpacing(0);
+  switches->addStretch();
   const auto addCategory = [&](Scope category, const char* icon, const char* label) {
       auto* button = headerButton("checkpointCategory", icon, label);
       button->setCheckable(true);
@@ -359,12 +359,18 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
       list->doItemsLayout();
       list->scrollToItem(list->currentItem(), QAbstractItemView::PositionAtCenter);
   });
+  auto* heading = new QFormLayout;
+  heading->setRowWrapPolicy(QFormLayout::WrapLongRows);
+  heading->setSpacing(4);
+  heading->addRow(sectionTitle, switches);
+  context->addLayout(heading, 1);
+  context->addSpacing(8);
   const auto presentationToggle = [&](const char* name, PresentationIcon icon, const char* setting, bool initial) {
       auto* button = headerButton(name);
       button->setCheckable(true);
       button->setIcon(presentationIcon(icon));
       button->setChecked(settings.value(setting, initial).toBool());
-      context->addWidget(button);
+      context->addWidget(button, 0, Qt::AlignTop);
       connect(button, &QToolButton::toggled, this, [this, setting](bool checked) {
           QSettings().setValue(QString::fromLatin1(setting), checked);
           applyConversationPresentationOptions();
@@ -402,8 +408,8 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
                                    QSizePolicy::Preferred);
   conversationTokens->setAlignment(Qt::AlignRight | Qt::AlignTop);
   threadHeading->addWidget(conversationTitle, 2);
-  threadHeading->addStretch();
   threadHeading->addWidget(conversationState);
+  threadHeading->addStretch();
   auto* metadata = new QHBoxLayout;
   conversationWorkspace = new QPushButton;
   conversationWorkspace->setObjectName(QStringLiteral("conversationWorkspace"));
@@ -421,22 +427,13 @@ MiddleRegionWidget::MiddleRegionWidget(QWidget *parent) : QWidget(parent) {
   connect(workspaceCopy, &QToolButton::clicked, this, [this] {
       workspaceCopy->copyText(workspacePath, false);
   });
+  for (auto* button : std::initializer_list<QToolButton*>{previousTurn, turns, nextTurn, firstTurn, latest, workspaceCopy}) {
+      threadHeading->addSpacing(button == firstTurn || button == workspaceCopy ? 4 : 0);
+      threadHeading->addWidget(button);
+  }
   contentLayout->addLayout(threadHeading);
   metadata->addWidget(conversationTokens, 2);
   contentLayout->addLayout(metadata);
-  auto* navigation = new QHBoxLayout;
-  navigation->addStretch();
-  for (auto* button : std::initializer_list<QToolButton*>{previousTurn, turns, nextTurn, firstTurn, latest, workspaceCopy}) {
-      navigation->addSpacing(button == firstTurn || button == workspaceCopy ? 4 : 0);
-      navigation->addWidget(button);
-  }
-  auto* checkpoints = new QFormLayout;
-  checkpoints->setRowWrapPolicy(QFormLayout::WrapLongRows);
-  checkpoints->setSpacing(4);
-  checkpoints->setLayout(0, QFormLayout::LabelRole, switches);
-  checkpoints->setLayout(0, QFormLayout::FieldRole, navigation);
-  contentLayout->addSpacing(4);
-  contentLayout->addLayout(checkpoints);
   contentLayout->addSpacing(7);
   contentLayout->addWidget(divider());
   contentLayout->addSpacing(7);

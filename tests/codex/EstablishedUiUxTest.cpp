@@ -3178,15 +3178,15 @@ bool turnNavigationUsesTheExistingHeader() {
         const auto bounds = [&region](QWidget* widget) {
             return QRect(widget->mapTo(&region, QPoint()), widget->size());
         };
-        result &= expect(bounds(state).left() > bounds(title).right() && bounds(state).right() == bounds(copy).right(),
-                         "a short title leaves the status aligned with the right edge");
+        result &= expect(bounds(state).left() > bounds(title).right() && bounds(state).right() < bounds(previous).left(),
+                         "a short title and its status precede checkpoint navigation");
         const QFont originalTitleFont = title->font();
         title->setStyleSheet(QStringLiteral("font-size:%1pt;").arg(originalTitleFont.pointSizeF() + 3));
         region.setThreadHeading(QStringLiteral("Renamed thread"), {}, {}, QStringLiteral("waiting"));
         QCoreApplication::processEvents();
         result &= expect(title->text() == QStringLiteral("Renamed thread") && state->text() == QStringLiteral("waiting") &&
-                             title->font().pointSizeF() > originalTitleFont.pointSizeF() && bounds(state).right() == bounds(copy).right(),
-                         "renames and font changes keep the short title and right-aligned status visible");
+                             title->font().pointSizeF() > originalTitleFont.pointSizeF() && bounds(state).right() < bounds(previous).left(),
+                         "renames and font changes keep the short title and adjacent status visible");
         title->setStyleSheet({});
         QCoreApplication::processEvents();
         result &= expect(title->text() == QStringLiteral("Renamed thread"),
@@ -3210,16 +3210,18 @@ bool turnNavigationUsesTheExistingHeader() {
             const auto filters = bounds(switches.front()).united(bounds(switches.back()));
             int right = -1;
             for (auto* button : switches) {
-                result &= expect(button->isVisible() && bounds(button).left() > right && bounds(button).top() == filters.top() &&
-                                     bounds(button).width() == bounds(previous).width() && !button->toolTip().isEmpty(),
-                                 "six full-size category switches remain visible and ordered");
+                result &=
+                    expect(button->isVisible() && bounds(button).left() > right && bounds(button).top() == filters.top() &&
+                               bounds(button).size() == bounds(presentation).size() && button->iconSize() == presentation->iconSize() &&
+                               (right < 0 || bounds(button).left() == right + 1) && !button->toolTip().isEmpty(),
+                           "six full-size category switches remain visible and ordered");
                 right = bounds(button).right();
             }
-            const bool wrapped = filters.bottom() < bounds(previous).top();
-            result &= expect(
-                filters.left() == bounds(title).left() && filters.top() > bounds(workspace).bottom() && wrapped == (width < 500) &&
-                    (wrapped || (bounds(previous).left() > right && std::abs(bounds(previous).center().y() - filters.center().y()) <= 1)),
-                "the dedicated controls row wraps between filters and navigation in narrow panes");
+            const bool wrapped = filters.top() > bounds(presentation).bottom();
+            result &= expect(filters.left() >= bounds(title).left() && filters.right() + 9 == bounds(presentation).left() &&
+                                 filters.bottom() < bounds(title).top() && wrapped == (width <= 460) &&
+                                 (wrapped || filters.top() == bounds(presentation).top()),
+                             "filters sit before visibility controls and wrap together inside the Conversation heading");
             right = -1;
             for (auto* button : {previous, outline, next, first, latest, copy}) {
                 result &= expect(std::abs(bounds(button).center().y() - bounds(previous).center().y()) <= 1 &&
@@ -3229,13 +3231,15 @@ bool turnNavigationUsesTheExistingHeader() {
                 right = bounds(button).right();
             }
             result &= expect(region.minimumSizeHint().width() == minimumWidth && region.width() == std::max(width, minimumWidth) &&
-                                 bounds(state).left() > bounds(title).right() && bounds(state).right() == bounds(copy).right() &&
+                                 bounds(state).left() > bounds(title).right() && bounds(state).right() < bounds(previous).left() &&
                                  bounds(first).left() - bounds(next).right() > bounds(next).left() - bounds(outline).right() &&
                                  bounds(first).left() - bounds(next).right() == bounds(copy).left() - bounds(latest).right() &&
                                  std::abs(bounds(state).center().y() - bounds(title).center().y()) <= 1 && title->width() > 0 &&
                                  !title->text().isEmpty() && bounds(workspace).left() == bounds(title).left() &&
-                                 bounds(workspace).top() > bounds(title).bottom() && bounds(presentation).bottom() < bounds(first).top() &&
-                                 title->toolTip() == longTitle && workspace->toolTip().startsWith(longPath) && workspace->isEnabled(),
+                                 std::abs(bounds(previous).center().y() - bounds(title).center().y()) <= 1 &&
+                                 bounds(workspace).top() > bounds(previous).bottom() &&
+                                 bounds(copy).right() == region.width() - bounds(title).left() - 1 && title->toolTip() == longTitle &&
+                                 workspace->toolTip().startsWith(longPath) && workspace->isEnabled(),
                              "long title and path fit with status beside the title and a gap between turn and thread navigation");
             if (!qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR").isEmpty()) {
                 region.grab().save(qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR") +
@@ -3410,11 +3414,13 @@ bool turnNavigationUsesTheExistingHeader() {
             splitter->setSizes({282, width, splitter->width() - 2 * splitter->handleWidth() - 282 - width});
             QCoreApplication::processEvents();
             const auto filters = bounds(switches.front()).united(bounds(switches.back()));
-            result &= expect(region.width() == 1536 &&
-                                 (width == 460 ? filters.bottom() < bounds(previous).top()
-                                               : filters.top() == bounds(previous).top() && filters.right() < bounds(previous).left()) &&
-                                 switches.front()->isChecked() && outline->text() == "Turn openings",
-                             "changing the splitter alone wraps and reunites the groups without resetting the filter");
+            result &=
+                expect(region.width() == 1536 &&
+                           (width == 460 ? filters.top() > bounds(presentation).bottom() : filters.top() == bounds(presentation).top()) &&
+                           filters.bottom() < bounds(previous).top() && filters.right() < bounds(presentation).left() &&
+                           std::abs(bounds(previous).center().y() - bounds(title).center().y()) <= 1 && switches.front()->isChecked() &&
+                           outline->text() == "Turn openings",
+                       "changing the splitter alone wraps and reunites the groups without resetting the filter");
         }
         if (!qEnvironmentVariable("CODEXUI_TEST_EVIDENCE_DIR").isEmpty()) {
             region.resize(1400, 850);
