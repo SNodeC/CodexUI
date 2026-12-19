@@ -44,6 +44,8 @@ namespace codexui::manager {
             c.arguments << prefix;
             if (probe) {
                 c.arguments << "--json" << "--events=false";
+            } else {
+                c.arguments << "--managed=true";
             }
             if (p.frontend.transport == "ws") {
                 c.arguments << "--bridge-websocket-endpoint" << p.frontend.webSocketPath;

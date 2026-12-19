@@ -24,6 +24,10 @@ Use **Account / Sign in** on a profile card or its Details page to authenticate 
 
 For a listening bridge, **Start & open** checks the owners, starts missing managed components in dependency order, waits for bridge protocol/provider readiness, and reads the account state. A signed-out profile stays at setup so it can be authenticated first. Click **Open CodexUI** explicitly to browse without signing in; model requests require the appropriate credentials. **Show CodexUI** activates the profile's existing window. Each UI process retains its own event loop and existing session runtime. Readiness monitoring uses the existing bridge client as an observer and releases control before launching the UI.
 
+Every CodexUI launch uses `--config-file /dev/null codex-ui --managed=true` followed by the profile's transport and endpoint arguments. For private stdio the endpoint is the complete quoted bridge invocation. The manager passes this flag only to CodexUI. It is a command-line option and cannot be saved in a configuration file. Profile identity and the management socket remain separate from bridge selection.
+
+The connection menu disables configuration changes in a managed window, even while disconnected. Reconnect uses the same profile. To choose another bridge, change the profile and restart its UI, or launch `codex-ui` independently.
+
 ### Run a private bridge
 
 Select **Stdio · owned child** under **Bridge → CodexUI ↔ bridge**. Choose the bridge executable and its native configuration file. Use `/dev/null` for command-line configuration alone. The bridge runs in the foreground on the same host as CodexUI. Its configuration must leave every listening frontend disabled. You can independently select an owned stdio app-server, an existing Unix socket or an IPv4/IPv6 WebSocket provider under **App-server**.

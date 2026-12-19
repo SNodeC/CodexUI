@@ -1361,6 +1361,9 @@ private slots:
             p.frontend.select(transport);
             const auto plan = LaunchPlan::forProfile(p);
             QVERIFY(plan.ui.command.arguments.contains("codex-ui-" + transport));
+            QCOMPARE(plan.ui.command.arguments.first(4), QStringList({"--config-file", "/dev/null", "codex-ui", "--managed=true"}));
+            QVERIFY(!plan.probe.arguments.contains("--managed=true"));
+            QVERIFY(!plan.child.command.arguments.contains("--managed=true"));
             if (transport == "stdio") {
                 QVERIFY(plan.probe.program.isEmpty());
                 QVERIFY(plan.backends.isEmpty());

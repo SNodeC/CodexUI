@@ -868,6 +868,13 @@ bool workspaceAndSocketSelectionContract() {
                                      "dialog buttons stay within narrow and default geometry");
                 }
             }
+            if (auto* command = dialog.findChild<QLineEdit*>(QStringLiteral("bridgeCommand")); command && command->isVisible()) {
+                auto* transports = dialog.findChild<QComboBox*>();
+                result &= expect(command->height() >= command->minimumSizeHint().height() && transports &&
+                                     transports->height() >= transports->minimumSizeHint().height() &&
+                                     transports->width() >= transports->minimumSizeHint().width(),
+                                 "private transport controls remain readable at narrow and default widths");
+            }
             if (!evidence.isEmpty()) {
                 QDir().mkpath(evidence);
                 result &= expect(dialog.grab().save(evidence + '/' + name + '-' + QString::number(target) + ".png"),
@@ -995,7 +1002,8 @@ bool workspaceAndSocketSelectionContract() {
                                  {"available",
                                   {{{"key", "unix"}, {"kind", "unix"}, {"label", "Unix"}, {"path", socket.toStdString()}},
                                    {{"key", "ipv4"}, {"kind", "network"}, {"label", "IPv4"}, {"host", "127.0.0.1"}, {"port", 4500}},
-                                   {{"key", "stdio"}, {"kind", "stdio"}, {"label", "Private bridge (stdio)"}}}}});
+                                   {{"key", "stdio"}, {"kind", "stdio"}, {"label", "Private bridge (stdio)"},
+                                    {"termTimeout", 0.5}, {"killTimeout", 0.25}}}}});
     connection.show();
     QPushButton* browse = nullptr;
     for (auto* button : connection.findChildren<QPushButton*>()) {
@@ -1032,12 +1040,22 @@ bool workspaceAndSocketSelectionContract() {
         transports->setFocus();
         QKeyEvent end(QEvent::KeyPress, Qt::Key_End, Qt::NoModifier);
         QApplication::sendEvent(transports, &end);
-        result &= expect(connection.selection() == nlohmann::json{{"transport", "stdio"}} && !port->isVisible() &&
-                             std::ranges::none_of(connection.findChildren<QLineEdit*>(),
-                                                  [](const auto* field) {
-                                                      return field->isVisible();
-                                                  }),
-                         "private transport exposes no command or address fields");
+        auto* command = connection.findChild<QLineEdit*>(QStringLiteral("bridgeCommand"));
+        result &= expect(command && command->isVisible() && !port->isVisible() && browse && !browse->isVisible() &&
+                             !connection.selection().contains("command") && connection.selection().at("termTimeout") == 0.5 &&
+                             connection.selection().at("killTimeout") == 0.25,
+                         "private transport offers a command and native stop deadlines without a socket address");
+        for (auto* button : connection.findChildren<QPushButton*>()) {
+            if (button->text() == "Apply and connect") {
+                button->click();
+            }
+        }
+        result &= expect(connection.isVisible() && connection.result() != QDialog::Accepted, "a first private command is required");
+        if (command) {
+            command->setText(QStringLiteral("\"/opt/Bridge Suite/bridge\" --daemonize=false"));
+        }
+        result &= expect(connection.selection().value("command", "") == "\"/opt/Bridge Suite/bridge\" --daemonize=false",
+                         "the native command preserves quoting");
         capture(connection, "private-bridge");
         QFont enlarged = connection.font();
         enlarged.setPointSize(16);
@@ -1052,7 +1070,17 @@ bool workspaceAndSocketSelectionContract() {
                 button->click();
             }
         }
-        result &= expect(connection.result() == QDialog::Accepted, "a configured private bridge needs no endpoint override");
+        result &= expect(connection.result() == QDialog::Accepted, "a new private command can be applied");
+        ConnectionDialog reuse({{"selected", "stdio"},
+                                {"available", {{{"key", "stdio"}, {"kind", "stdio"}, {"label", "Private bridge (stdio)"},
+                                                {"identity", "digest"}, {"termTimeout", 2}, {"killTimeout", 2}}}}});
+        for (auto* button : reuse.findChildren<QPushButton*>()) {
+            if (button->text() == "Apply and connect") {
+                button->click();
+            }
+        }
+        result &= expect(reuse.result() == QDialog::Accepted && !reuse.selection().contains("command"),
+                         "a configured private bridge can be reused without revealing its command");
     } else {
         result &= expect(false, "connection dialog contains transport and port widgets");
     }

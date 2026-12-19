@@ -520,7 +520,16 @@ if(BUILD_TESTING)
         codexui-stdio-client-test PRIVATE codexui-shell-ui Qt6::Network
     )
     add_dependencies(codexui-stdio-client-test codex-ui)
-    foreach(scenario IN ITEMS lifecycle file missing exit escalation)
+    foreach(
+        scenario IN
+        ITEMS lifecycle
+              file
+              missing
+              exit
+              escalation
+              managed
+              standalone
+    )
         add_test(NAME codexui-stdio-${scenario}
                  COMMAND codexui-stdio-client-test ${scenario}
                          $<TARGET_FILE:codex-ui>

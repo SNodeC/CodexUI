@@ -42,8 +42,15 @@
 #include "codex/nodegraph/ThreadChannels.h"
 #include "codex/nodegraph/Value.h"
 
+#include <utils/Config.h>
+#include <utils/Timeval.h>
+
 #include <QByteArray>
 #include <QCryptographicHash>
+#include <QFileDevice>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QString>
 #include <ai/openai/codex/protocol/Envelope.h>
 #include <ai/openai/codex/protocol/generated/ProtocolTypes.h>
 #include <algorithm>
@@ -53,7 +60,9 @@
 #include <compare>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -1552,13 +1561,12 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
 
 #if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
   client::linkWebSocketClient();
-  std::string currentWebSocketEndpoint = configuration.webSocketEndpoint();
   auto webSocketBinding =
       std::make_shared<client::WebSocketBinding>(connection, maximumFrameBytes);
   const auto beginWebSocket =
-      [webSocketBinding, &currentWebSocketEndpoint](
+      [webSocketBinding, &configuration](
           const std::shared_ptr<web::http::client::MasterRequest> &request) {
-        webSocketBinding->beginUpgrade(request, currentWebSocketEndpoint);
+        webSocketBinding->beginUpgrade(request, configuration.webSocketEndpoint());
       };
   const auto endWebSocket =
       [webSocketBinding](
@@ -1661,8 +1669,10 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
       }
       auto* const config = instance.getConfig();
       config->Instance::setDisabled(false);
+      config->Instance::option("--disabled")->promoteDefault();
       disableSelected = [config] {
           config->Instance::setDisabled(true);
+          config->Instance::option("--disabled")->promoteDefault();
       };
       selectedTransport = key;
       socketFlow.reset();
@@ -1697,8 +1707,9 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
               if (!command.empty()) {
                   entry["identity"] =
                       QCryptographicHash::hash(QByteArray::fromStdString(command), QCryptographicHash::Sha256).toHex().toStdString();
-                  available.push_back(std::move(entry));
               }
+              entry["termTimeout"] = config->Remote::getTermTimeout().getMsd() / 1000.0;
+              entry["killTimeout"] = config->Remote::getKillTimeout().getMsd() / 1000.0;
           } else {
               if constexpr (requires { config->getSni(); }) {
                   entry["sni"] = config->getSni();
@@ -1713,14 +1724,15 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                   entry["port"] = config->Remote::getPort();
 #if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
                   if (kind == "websocket") {
-                      entry["webSocketPath"] = currentWebSocketEndpoint;
+                      entry["webSocketPath"] = configuration.webSocketEndpoint();
                   }
 #endif
               }
-              available.push_back(std::move(entry));
           }
+          available.push_back(std::move(entry));
       });
-      const nlohmann::json settings{{"selected", selectedTransport}, {"available", std::move(available)}};
+      const nlohmann::json settings{
+          {"managed", configuration.managed()}, {"selected", selectedTransport}, {"available", std::move(available)}};
       static_cast<void>(workerLogic.connectionSettings(decodedObject(settings)));
   };
 
@@ -3244,7 +3256,27 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
   };
 
   const auto configureConnection = [&](nodegraph::RuntimeAction action) {
-      if (!shutdownRequested) {
+      if (configuration.managed()) {
+          rejectRuntimeAction(action, "The bridge is fixed by CodexManager");
+      } else if (!shutdownRequested && action.payload.contains("saveFile")) {
+          // Serialize the effective native options only on their owning thread.
+          const auto path = QString::fromStdString(nodegraph::exactStringFromValue(nodegraph::valueMember(action.payload, "saveFile")));
+          const QFileInfo target(path);
+          QSaveFile file(path);
+          if (pendingSelection) {
+              rejectRuntimeAction(action, "Wait for the connection change to finish before saving");
+          } else if (action.payload.size() != 1 || !target.isAbsolute() || target.isSymLink() || (target.exists() && !target.isFile()) ||
+                     !file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+              rejectRuntimeAction(action, "Cannot open a private configuration file");
+          } else {
+              const auto data = QByteArray::fromStdString(utils::Config::configRoot.configToStr());
+              if (file.write(data) == data.size() && file.commit()) {
+                  showNotice("Configuration saved");
+              } else {
+                  rejectRuntimeAction(action, "Could not save configuration");
+              }
+          }
+      } else if (!shutdownRequested) {
           const nlohmann::json parameters = jsonObject(std::move(action.payload));
           const std::string transport = jsonString(parameters, "transport");
           std::function<void()> selection;
@@ -3253,16 +3285,45 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                   auto* const config = instance.getConfig();
                   std::function<void()> apply;
                   if constexpr (requires { config->Remote::getExec(); }) {
-                      if (!config->Remote::getExec().empty()) {
-                          selection = [&, key, label] {
-                              selectClient(instance, key, label);
+                      const auto timeout = [&](const char* name, const utils::Timeval& fallback) {
+                          const auto value = parameters.find(name);
+                          return value == parameters.end() ? fallback.getMsd() / 1000.0 : value->is_number() ? value->get<double>() : 0.0;
+                      };
+                      const auto term = timeout("termTimeout", config->Remote::getTermTimeout());
+                      const auto kill = timeout("killTimeout", config->Remote::getKillTimeout());
+                      const bool replace = parameters.contains("command");
+                      std::vector<std::string> arguments;
+                      if (replace) {
+                          try {
+                              arguments = CLI::detail::split_up(jsonString(parameters, "command"));
+                              CLI::detail::remove_quotes(arguments);
+                          } catch (const std::exception&) {
+                              arguments.clear();
+                          }
+                      }
+                      const bool validCommand = replace ? !arguments.empty() && !arguments.front().empty() &&
+                                                              std::ranges::none_of(arguments, [](const auto& argument) {
+                                                                  return argument.find('\0') != std::string::npos;
+                                                              })
+                                                        : !config->Remote::getExec().empty();
+                      if (validCommand && term >= 0.000001 && kill >= 0.000001 && term < std::numeric_limits<int>::max() &&
+                          kill < std::numeric_limits<int>::max()) {
+                          apply = [config, arguments = std::move(arguments), term, kill] {
+                              if (!arguments.empty()) {
+                                  config->Remote::setExec(arguments);
+                                  config->Remote::option("--exec")->promoteDefault();
+                              }
+                              config->Remote::setTermTimeout(term)->setKillTimeout(kill);
+                              config->Remote::option("--term-timeout")->promoteDefault();
+                              config->Remote::option("--kill-timeout")->promoteDefault();
                           };
                       }
                   } else if constexpr (requires { config->Remote::getSunPath(); }) {
                       const std::string path = jsonString(parameters, "path");
-                      if (!path.empty()) {
+                      if (!path.empty() && !QFileInfo(QString::fromStdString(path)).isDir()) {
                           apply = [config, path] {
                               config->Remote::setSunPath(path);
+                              config->Remote::option("--sun-path")->promoteDefault();
                           };
                       }
                   } else if constexpr (requires { config->Remote::getBtAddress(); }) {
@@ -3272,6 +3333,8 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                           *channel <= 30) {
                           apply = [config, address, value = channel->get<std::uint8_t>()] {
                               config->Remote::setBtAddress(address)->setChannel(value);
+                              config->Remote::option("--host")->promoteDefault();
+                              config->Remote::option("--channel")->promoteDefault();
                           };
                       }
                   } else {
@@ -3283,16 +3346,25 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                           apply = [&, config, host, value = port->get<std::uint16_t>(), kind, path] {
 #if defined(CODEXUI_CODEX_FRONTEND_WEBSOCKET)
                               if (kind == "websocket") {
-                                  currentWebSocketEndpoint = path;
+                                  configuration.setDefaultValue(configuration.getOption("--bridge-websocket-endpoint"), path);
+                                  configuration.option("--bridge-websocket-endpoint")->promoteDefault();
                               }
 #endif
                               config->Remote::setHost(host)->setPort(value);
+                              config->Remote::option("--host")->promoteDefault();
+                              config->Remote::option("--port")->promoteDefault();
                           };
                       }
                   }
                   if (apply) {
-                      selection = [&, key, label, apply = std::move(apply)] {
+                      selection = [&, config, key, label, apply = std::move(apply), sni = parameters.value("sni", nlohmann::json{})] {
                           apply();
+                          if constexpr (requires { config->getSni(); }) {
+                              if (sni.is_string()) {
+                                  config->setSni(sni.get<std::string>());
+                                  config->Tls::option("--sni")->promoteDefault();
+                              }
+                          }
                           selectClient(instance, key, label);
                       };
                   }

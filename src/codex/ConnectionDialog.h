@@ -9,6 +9,8 @@
 class QWidget;
 
 class QComboBox;
+class QDoubleSpinBox;
+class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QSpinBox;
@@ -28,14 +30,18 @@ private:
   void acceptSelection();
 
   nlohmann::json settings;
+  QFormLayout *form = nullptr;
   QComboBox *transport = nullptr;
+  QLineEdit *command = nullptr;
+  QDoubleSpinBox *termTimeout = nullptr;
+  QDoubleSpinBox *killTimeout = nullptr;
+  QLineEdit *sni = nullptr;
   QLineEdit *address = nullptr;
   QPushButton* browse = nullptr;
   QSpinBox *port = nullptr;
   QLineEdit *webSocketPath = nullptr;
   QLabel *addressLabel = nullptr;
   QLabel *portLabel = nullptr;
-  QLabel *webSocketPathLabel = nullptr;
   QLabel *tlsNotice = nullptr;
   QLabel *errorLabel = nullptr;
 };

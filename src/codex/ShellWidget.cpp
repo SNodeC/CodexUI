@@ -32,11 +32,14 @@
 #include "codex/ui/UiViewState.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -46,6 +49,7 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
+#include <QProcess>
 #include <QPushButton>
 #include <QScopedValueRollback>
 #include <QSizePolicy>
@@ -370,46 +374,8 @@ namespace codexui::codex {
             });
         }
 
-        bool connectionSettingsContainSelection(const nlohmann::json& settings, const nlohmann::json& selection) {
-            if (!settings.is_object() || !selection.is_object())
-                return false;
-            const std::string transport = selection.value("transport", std::string{});
-            if (transport.empty() || settings.value("selected", std::string{}) != transport)
-                return false;
-            const nlohmann::json available = settings.value("available", nlohmann::json::array());
-            for (const auto& entry : available) {
-                if (!entry.is_object() || entry.value("key", std::string{}) != transport)
-                    continue;
-                for (auto field = selection.cbegin(); field != selection.cend(); ++field) {
-                    if (field.key() != "transport" && (!entry.contains(field.key()) || entry[field.key()] != field.value()))
-                        return false;
-                }
-                return true;
-            }
-            return false;
-        }
-
-        void applyConnectionSelection(nlohmann::json& settings, const nlohmann::json& selection) {
-            if (!settings.is_object() || !selection.is_object())
-                return;
-            const std::string transport = selection.value("transport", std::string{});
-            if (transport.empty())
-                return;
-            settings["selected"] = transport;
-            auto available = settings.find("available");
-            if (available == settings.end() || !available->is_array())
-                return;
-            for (auto& entry : *available) {
-                if (!entry.is_object() || entry.value("key", std::string{}) != transport)
-                    continue;
-                for (auto field = selection.cbegin(); field != selection.cend(); ++field)
-                    if (field.key() != "transport")
-                        entry[field.key()] = field.value();
-                return;
-            }
-        }
-
         struct ShellChromeValues final {
+            bool canConfigure = false;
             bool connected = false;
             bool retrying = false;
             bool canControl = false;
@@ -592,7 +558,6 @@ namespace codexui::codex {
         std::map<nodegraph::NodeRef, LocalPendingRequest, std::owner_less<nodegraph::NodeRef>> localPendingRequests;
         nodegraph::NodeRef reviewedRequest;
         QPointer<QPushButton> reviewSubmit;
-        std::optional<nlohmann::json> retainedConnectionSelection;
         bool graphPanesBound = false;
         bool graphBindingScheduled = false;
         bool paneCommitScheduled = false;
@@ -630,6 +595,7 @@ namespace codexui::codex {
         QPushButton* restoreInspectorButton = nullptr;
         QPushButton* requestButton = nullptr;
         QToolButton* connectionButton = nullptr;
+        QActionGroup* configurationActions = nullptr;
         QAction* connectAction = nullptr;
         QAction* disconnectAction = nullptr;
         QAction* reconnectAction = nullptr;
@@ -683,38 +649,57 @@ namespace codexui::codex {
         connectionButton->setPopupMode(QToolButton::InstantPopup);
         connectionButton->setMinimumHeight(32);
         auto* connectionMenu = new QMenu(connectionButton);
-        connectionMenu->addAction(QStringLiteral("Configure..."), owner, [this] {
-            nlohmann::json settings = nlohmann::json::object();
+        connectionMenu->setToolTipsVisible(true);
+        configurationActions = new QActionGroup(connectionMenu);
+        configurationActions->setExclusive(false);
+        configurationActions->setEnabled(false);
+        configurationActions->addAction(connectionMenu->addAction(QStringLiteral("Configure..."), owner, [this] {
+            nlohmann::json settings;
             {
                 auto read = session.nodeGraph().tryRead();
-                if (!read) {
-                    showNotice(QStringLiteral("Connection state is busy; try again."));
-                    return;
-                }
-                const nodegraph::NodeRef connection = read->find({nodegraph::NodeKind::Connection, "connection"});
-                if (connection) {
-                    const auto state = read->state(connection);
-                    if (const nodegraph::Value* value = valueMember(*state, "settings"))
-                        settings = jsonFromValue(*value);
+                if (read) {
+                    const auto connection = read->find({nodegraph::NodeKind::Connection, "connection"});
+                    if (connection) {
+                        if (const auto* value = valueMember(*read->state(connection), "settings")) {
+                            settings = jsonFromValue(*value);
+                        }
+                    }
                 }
             }
-            if (!settings.is_object() || settings.empty()) {
-                showNotice(QStringLiteral("Connection settings are not available yet."));
-                return;
+            if (!settings.is_object() || settings.value("managed", true)) {
+                showNotice(QStringLiteral("Connection settings are unavailable."));
+            } else {
+                ConnectionDialog dialog(std::move(settings), owner);
+                if (dialog.exec() == QDialog::Accepted) {
+                    nodegraph::RuntimeAction action;
+                    action.kind = nodegraph::RuntimeActionKind::ConfigureConnection;
+                    action.payload = objectFromJson(dialog.selection());
+                    static_cast<void>(sendRuntimeAction(std::move(action), QStringLiteral("Connection settings were not sent.")));
+                }
             }
-            if (retainedConnectionSelection && connectionSettingsContainSelection(settings, *retainedConnectionSelection))
-                retainedConnectionSelection.reset();
-            if (retainedConnectionSelection)
-                applyConnectionSelection(settings, *retainedConnectionSelection);
-            ConnectionDialog dialog(std::move(settings), owner);
-            if (dialog.exec() != QDialog::Accepted)
-                return;
-            retainedConnectionSelection = dialog.selection();
-            nodegraph::RuntimeAction action;
-            action.kind = nodegraph::RuntimeActionKind::ConfigureConnection;
-            action.payload = objectFromJson(*retainedConnectionSelection);
-            static_cast<void>(sendRuntimeAction(std::move(action), QStringLiteral("Connection settings were not sent; try again.")));
-        });
+        }));
+        configurationActions->addAction(connectionMenu->addAction(QStringLiteral("Save configuration…"), owner, [this] {
+            const QString path =
+                QFileDialog::getSaveFileName(owner, QStringLiteral("Save private configuration including bridge commands"));
+            if (!path.isEmpty()) {
+                nodegraph::RuntimeAction action;
+                action.kind = nodegraph::RuntimeActionKind::ConfigureConnection;
+                action.payload = {{"saveFile", nodegraph::Value(path.toStdString())}};
+                static_cast<void>(sendRuntimeAction(std::move(action), QStringLiteral("Could not request a configuration save.")));
+            }
+        }));
+        configurationActions->addAction(connectionMenu->addAction(QStringLiteral("Load configuration…"), owner, [this] {
+            const QString path = QFileDialog::getOpenFileName(owner, QStringLiteral("Open a trusted CodexUI configuration"));
+            if (!path.isEmpty() &&
+                QMessageBox::question(owner, QStringLiteral("Open in a new window?"),
+                                      QStringLiteral("This configuration can run programs. Open only if you trust the file. "
+                                                     "The current connection will stay open."),
+                                      QMessageBox::Open | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Open) {
+                if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), {QStringLiteral("--config-file"), path})) {
+                    showNotice(QStringLiteral("Could not start CodexUI."));
+                }
+            }
+        }));
         connectionMenu->addSeparator();
         connectAction = connectionMenu->addAction(QStringLiteral("Connect"), owner, [this] {
             static_cast<void>(sendRuntimeAction({nodegraph::RuntimeActionKind::Connect, {}, {}, {}, {}},
@@ -2018,6 +2003,7 @@ namespace codexui::codex {
                 values.canControl = ui::NodeGraphUiAdapter::canControlRequests(*read);
                 if (const nodegraph::Value* settings = valueMember(*state, "settings")) {
                     if (const auto* object = settings->asObject()) {
+                        values.canConfigure = !boolFromValue(valueMember(*object, "managed"), true);
                         const std::string selected = exactStringFromValue(valueMember(*object, "selected"));
                         const nodegraph::Value* available = valueMember(*object, "available");
                         if (available && available->asArray()) {
@@ -2173,6 +2159,12 @@ namespace codexui::codex {
                                                          : QStringLiteral("Disconnected bridge transport");
         if (connectionButton->toolTip() != connectionTip)
             connectionButton->setToolTip(connectionTip);
+        configurationActions->setEnabled(status.canConfigure);
+        for (auto* action : configurationActions->actions()) {
+            action->setToolTip(status.canConfigure               ? action->text()
+                               : status.selectedTransport.empty() ? QStringLiteral("Waiting for connection settings")
+                                                                  : QStringLiteral("Bridge configured by CodexManager"));
+        }
         connectAction->setEnabled(!status.connected);
         disconnectAction->setEnabled(status.connected);
         reconnectAction->setEnabled(status.connected);

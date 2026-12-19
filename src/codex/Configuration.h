@@ -22,10 +22,12 @@ public:
   explicit Configuration(utils::SubCommand *parent);
   ~Configuration() override;
 
+  bool managed() const;
   std::size_t maximumFrameBytes() const;
   std::string webSocketEndpoint() const;
 
 private:
+  CLI::Option *managedOption = nullptr;
   CLI::Option *maximumFrameBytesOption = nullptr;
   CLI::Option *webSocketEndpointOption = nullptr;
 };

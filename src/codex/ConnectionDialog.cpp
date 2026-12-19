@@ -5,15 +5,18 @@
 #include "codex/ui/UiStyle.h"
 
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QtCore/qobjectdefs.h>
 #include <cstddef>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <qcombobox.h>
 #include <qlist.h>
@@ -55,19 +58,16 @@ ConnectionDialog::ConnectionDialog(nlohmann::json settings, QWidget *parent)
   setModal(true);
   setWindowTitle(QStringLiteral("Bridge connection"));
   resize(520, 410);
-  setMinimumWidth(460);
 
   auto *root = new QVBoxLayout(this);
   root->setContentsMargins(24, 22, 24, 20);
+  root->setSizeConstraint(QLayout::SetMinimumSize);
+  root->addStrut(460 - root->contentsMargins().left() - root->contentsMargins().right());
   root->setSpacing(14);
   root->addWidget(dialogLabel(QStringLiteral("Bridge connection"), "heading"));
-  root->addWidget(dialogLabel(
-      QStringLiteral(
-          "Command-line and SNode.C configuration provide the startup "
-          "defaults. These values override the current CodexUI session only."),
-      "muted"));
+  root->addWidget(dialogLabel(QStringLiteral("Changes last for this session."), "muted"));
 
-  auto *form = new QFormLayout;
+  form = new QFormLayout;
   form->setHorizontalSpacing(14);
   form->setVerticalSpacing(12);
   form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
@@ -82,9 +82,27 @@ ConnectionDialog::ConnectionDialog(nlohmann::json settings, QWidget *parent)
   }
   const QString selected = text(stringValue(this->settings, "selected"));
   const int selectedIndex = transport->findData(selected);
-  if (selectedIndex >= 0)
-    transport->setCurrentIndex(selectedIndex);
+  if (selectedIndex >= 0) {
+      transport->setCurrentIndex(selectedIndex);
+  }
   form->addRow(QStringLiteral("Transport"), transport);
+
+  command = new QLineEdit;
+  command->setObjectName(QStringLiteral("bridgeCommand"));
+  command->setToolTip(QStringLiteral("Program and arguments, as for remote --exec. Quote paths containing spaces. No implicit shell."));
+  form->addRow(QStringLiteral("Bridge command"), command);
+  const auto timeout = [this](const QString& label) {
+      auto* seconds = new QDoubleSpinBox;
+      seconds->setDecimals(6);
+      seconds->setRange(0.000001, std::numeric_limits<int>::max() - 1);
+      seconds->setSuffix(QStringLiteral(" s"));
+      form->addRow(label, seconds);
+      return seconds;
+  };
+  termTimeout = timeout(QStringLiteral("TERM delay"));
+  termTimeout->setToolTip(QStringLiteral("Time from stopping the bridge until SIGTERM"));
+  killTimeout = timeout(QStringLiteral("KILL delay"));
+  killTimeout->setToolTip(QStringLiteral("Time from SIGTERM until SIGKILL"));
 
   address = new QLineEdit;
   addressLabel = new QLabel;
@@ -113,18 +131,18 @@ ConnectionDialog::ConnectionDialog(nlohmann::json settings, QWidget *parent)
   portLabel = new QLabel(QStringLiteral("Port"));
   form->addRow(portLabel, port);
   webSocketPath = new QLineEdit;
-  webSocketPathLabel = new QLabel(QStringLiteral("WebSocket path"));
-  form->addRow(webSocketPathLabel, webSocketPath);
+  form->addRow(QStringLiteral("WebSocket path"), webSocketPath);
+  sni = new QLineEdit;
+  form->addRow(QStringLiteral("Server name (SNI)"), sni);
   root->addLayout(form);
 
-  tlsNotice =
-      dialogLabel(QStringLiteral("TLS certificates and verification continue "
-                                 "to use the effective SNode.C configuration."),
-                  "meta");
+  tlsNotice = dialogLabel(QStringLiteral("Use Load configuration… to open a new window with different TLS certificates or trust settings."),
+                          "meta");
   root->addWidget(tlsNotice);
   errorLabel = dialogLabel({}, "meta");
   errorLabel->setProperty("tone", "danger");
   errorLabel->hide();
+  connect(command, &QLineEdit::textChanged, errorLabel, &QWidget::hide);
   root->addWidget(errorLabel);
   root->addStretch();
 
@@ -156,7 +174,13 @@ nlohmann::json ConnectionDialog::selection() const {
     const auto selected = selectedEntry();
     const std::string kind = stringValue(selected, "kind");
     nlohmann::json result{{"transport", stringValue(selected, "key")}};
-    if (kind == "unix") {
+    if (kind == "stdio") {
+        if (!command->text().trimmed().isEmpty()) {
+            result["command"] = command->text().toStdString();
+        }
+        result["termTimeout"] = termTimeout->value();
+        result["killTimeout"] = killTimeout->value();
+    } else if (kind == "unix") {
         result["path"] = address->text().trimmed().toStdString();
     } else if (kind == "rfcomm") {
         result["address"] = address->text().trimmed().toStdString();
@@ -168,14 +192,27 @@ nlohmann::json ConnectionDialog::selection() const {
             result["webSocketPath"] = webSocketPath->text().trimmed().toStdString();
         }
     }
+    if (selected.value("tls", false)) {
+        result["sni"] = sni->text().trimmed().toStdString();
+    }
     return result;
 }
 
 void ConnectionDialog::loadTransport() {
     const auto selected = selectedEntry();
     const std::string kind = stringValue(selected, "kind");
-    addressLabel->setVisible(kind != "stdio");
-    address->parentWidget()->setVisible(kind != "stdio");
+    const bool stdio = kind == "stdio";
+    form->setRowWrapPolicy(stdio ? QFormLayout::WrapAllRows : QFormLayout::WrapLongRows);
+    form->setRowVisible(command, stdio);
+    form->setRowVisible(termTimeout, stdio);
+    form->setRowVisible(killTimeout, stdio);
+    if (stdio) {
+        command->setPlaceholderText(selected.contains("identity") ? QStringLiteral("Leave blank to reuse the configured command")
+                                                                  : QStringLiteral("Program and arguments (remote --exec)"));
+        termTimeout->setValue(selected.at("termTimeout").get<double>());
+        killTimeout->setValue(selected.at("killTimeout").get<double>());
+    }
+    form->setRowVisible(address->parentWidget(), !stdio);
     const bool network = kind == "network" || kind == "websocket";
     const bool bluetooth = kind == "rfcomm";
     browse->setVisible(kind == "unix");
@@ -186,15 +223,16 @@ void ConnectionDialog::loadTransport() {
                           : bluetooth    ? stringValue(selected, "address")
                                          : stringValue(selected, "host")));
     portLabel->setText(bluetooth ? QStringLiteral("Channel") : QStringLiteral("Port"));
-    port->setRange(bluetooth ? 1 : 1, bluetooth ? 30 : 65535);
+    port->setRange(1, bluetooth ? 30 : 65535);
     port->setValue(selected.value(bluetooth ? "channel" : "port", 1));
-    port->setVisible(network || bluetooth);
-    portLabel->setVisible(network || bluetooth);
+    form->setRowVisible(port, network || bluetooth);
     const bool webSocket = kind == "websocket";
     webSocketPath->setText(text(stringValue(selected, "webSocketPath")));
-    webSocketPath->setVisible(webSocket);
-    webSocketPathLabel->setVisible(webSocket);
-    tlsNotice->setVisible(selected.value("tls", false));
+    form->setRowVisible(webSocketPath, webSocket);
+    const bool tls = selected.value("tls", false);
+    sni->setText(text(stringValue(selected, "sni")));
+    form->setRowVisible(sni, tls);
+    tlsNotice->setVisible(tls);
     errorLabel->hide();
 }
 
@@ -202,7 +240,11 @@ void ConnectionDialog::acceptSelection() {
     const nlohmann::json selected = selection();
     const std::string kind = stringValue(selectedEntry(), "kind");
     const auto field = kind == "unix" ? "path" : kind == "rfcomm" ? "address" : "host";
-    if (kind != "stdio" && stringValue(selected, field).empty()) {
+    if (kind == "stdio" && !selected.contains("command") && !selectedEntry().contains("identity")) {
+        errorLabel->setText(QStringLiteral("Enter a bridge command."));
+        errorLabel->show();
+        command->setFocus();
+    } else if (kind != "stdio" && stringValue(selected, field).empty()) {
         errorLabel->setText(QStringLiteral("Enter a connection endpoint."));
         errorLabel->show();
     } else if (kind == "websocket" && !stringValue(selected, "webSocketPath").starts_with('/')) {

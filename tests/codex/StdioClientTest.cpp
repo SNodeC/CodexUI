@@ -15,9 +15,11 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileDevice>
 #include <QLocalServer>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <algorithm>
 #include <chrono>
 #include <compare>
 #include <core/SNodeC.h>
@@ -105,7 +107,12 @@ namespace {
                          "0.5",
                          "--kill-timeout",
                          "0.2"};
-        if (mode == "file") {
+        if (mode == "managed") {
+            args.insert(2, "codex-ui");
+            args.insert(3, "--managed=true");
+        } else if (mode == "standalone") {
+            args = {"--config-file", "/dev/null", "codex-ui-unix", "remote", "--sun-path", directory.filePath("missing.sock")};
+        } else if (mode == "file") {
             qunsetenv("CODEXUI_MANAGER_SOCKET");
             auto duplicate = args;
             duplicate.replace(3, "--disabled=false");
@@ -132,6 +139,7 @@ namespace {
         FrontendSession session(*configuration);
         session.start();
         nlohmann::json state;
+        std::string notice;
         const auto await = [&](auto ready) {
             const auto deadline = std::chrono::steady_clock::now() + 4s;
             bool matched = false;
@@ -142,6 +150,8 @@ namespace {
                     const auto connection = read ? read->find({NodeKind::Connection, "connection"}) : NodeRef{};
                     if (connection) {
                         state = jsonFromValue(Value(read->state(connection)->fields));
+                        const auto message = read->find({NodeKind::Notice, "local-worker-notice"});
+                        notice = message ? exactStringFromValue(valueMember(*read->state(message), "message")) : std::string{};
                         matched = ready();
                     }
                 }
@@ -170,12 +180,61 @@ namespace {
                         }),
                         "launch and child exit failures reach the graph");
         } else {
+            if (mode == "standalone") {
+                ok &= check(await([&] {
+                                return state.contains("settings") && state["settings"]["selected"] == "unix" &&
+                                       state["settings"]["managed"] == false &&
+                                       std::ranges::any_of(state["settings"]["available"], [](const auto& entry) {
+                                           return entry.at("key") == "stdio" && !entry.contains("identity");
+                                       });
+                            }),
+                            "unmanaged Unix startup offers stdio before a command exists");
+                ok &= send(RuntimeActionKind::ConfigureConnection, {{"transport", Value("stdio")}});
+                ok &= check(await([&] {
+                                return notice == "Invalid connection settings" && state["settings"]["selected"] == "unix";
+                            }) && !QFile::exists(marker),
+                            "a missing command leaves the existing selection intact");
+                ok &= send(RuntimeActionKind::ConfigureConnection,
+                           {{"transport", Value("stdio")}, {"command", Value(command.toStdString())},
+                            {"termTimeout", Value(0.5)}, {"killTimeout", Value(0.25)}});
+            }
             ok &= check(await(connected), "bridge identity arrives through stdio");
             pid = state.value("connectionId", "");
             ok &= check(state.contains("settings") && state["settings"]["selected"] == "stdio" &&
                             state["settings"].dump().find("brücke with spaces") == std::string::npos,
                         "selected transport protects the command");
-            if (mode == "lifecycle") {
+            if (mode == "managed") {
+                ok &= check(state["settings"]["managed"] == true, "managed state reaches the UI");
+                ok &= send(RuntimeActionKind::ConfigureConnection, {{"transport", Value("unix")}, {"path", Value("/invalid.sock")}});
+                ok &= check(await([&] {
+                                return notice == "The bridge is fixed by CodexManager" && state["connectionId"] == pid;
+                            }),
+                            "the worker rejects a managed endpoint change without stopping the child");
+                ok &= send(RuntimeActionKind::ConfigureConnection, {{"saveFile", Value(config.toStdString())}});
+                ok &= send(RuntimeActionKind::Reconnect);
+                ok &= check(await([&] {
+                                return connected() && state.value("connectionId", "") != pid;
+                            }) && !QFile::exists(config) && reaped(pid),
+                            "managed reconnect uses the same invocation and rejects configuration export");
+                pid = state.value("connectionId", "");
+            } else if (mode == "standalone") {
+                ok &= send(RuntimeActionKind::ConfigureConnection, {{"saveFile", Value(config.toStdString())}});
+                ok &= check(await([&] {
+                                return notice == "Configuration saved" && state["connectionId"] == pid;
+                            }),
+                            "saving the active native configuration does not interrupt the connection");
+                QProcess inspect;
+                inspect.start(ui, {"--command-line", "--config-file", config});
+                const bool finished = inspect.waitForFinished();
+                const auto output = inspect.readAllStandardOutput();
+                ok &= check(finished && (inspect.exitCode() == 0 || inspect.exitCode() == 2) &&
+                                output.contains("codex-ui-stdio --disabled=false") && output.contains("codex-ui-unix --disabled=true") &&
+                                output.contains("remote --exec") && output.contains(program.toUtf8()) &&
+                                output.contains("--kill-timeout 0.25") && !output.contains("--managed"),
+                            "a fresh native parser restores the selection, private command and stop settings without a managed flag");
+                const auto shared = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther;
+                ok &= check(!(QFile::permissions(config) & shared), "saved private commands are accessible only to their owner");
+            } else if (mode == "lifecycle") {
                 ok &= send(RuntimeActionKind::Reconnect);
                 ok &= send(RuntimeActionKind::Disconnect);
                 ok &= check(await([&] {
@@ -239,7 +298,8 @@ namespace {
             ++count;
             ok &= check(reaped(pid), "no unreaped process");
         }
-        ok &= check(count == (mode == "missing" ? 0 : mode == "lifecycle" ? 5 : 1), "exact launch count");
+        const int expected = mode == "missing" ? 0 : mode == "lifecycle" ? 5 : mode == "managed" ? 2 : 1;
+        ok &= check(count == expected, "exact launch count");
         return ok;
     }
 } // namespace

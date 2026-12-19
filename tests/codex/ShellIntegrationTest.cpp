@@ -3432,6 +3432,33 @@ void connectionCapabilitiesRefreshOpenThreadActions(
   shell.resize(1500, 850);
   shell.show();
   makeReady(worker);
+  auto* transport = shell.findChild<QToolButton*>(QStringLiteral("transportButton"));
+  auto* connectionMenu = transport ? transport->menu() : nullptr;
+  const auto connectionAction = [connectionMenu](QStringView label) {
+      QAction* found = nullptr;
+      if (connectionMenu) {
+          for (auto* action : connectionMenu->actions()) {
+              if (action->text() == label) {
+                  found = action;
+              }
+          }
+      }
+      return found;
+  };
+  auto* configure = connectionAction(u"Configure...");
+  auto* save = connectionAction(u"Save configuration…");
+  auto* load = connectionAction(u"Load configuration…");
+  auto* reconnect = connectionAction(u"Reconnect");
+  require(configure && save && load && reconnect, "the bridge menu exposes configuration and connection actions");
+  if (configure && save && load && reconnect) {
+      for (bool managed : {false, true}) {
+          static_cast<void>(worker.connectionSettings({{"selected", Value("unix")}, {"managed", Value(managed)}}));
+          require(spinUntil([&] {
+                      return configure->isEnabled() == !managed && save->isEnabled() == !managed && load->isEnabled() == !managed;
+                  }) && reconnect->isEnabled(),
+                  "only configuration follows managed ownership, reconnect remains available");
+      }
+  }
   applyThread(worker, "capability-thread", "Capability thread");
   auto *list = shell.findChild<QTreeWidget *>(QStringLiteral("threadList"));
   require(spinUntil([&] { return threadItem(list, "capability-thread"); }),
