@@ -30,7 +30,9 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <qbytearray.h>
 #include <qcontainerfwd.h>
+#include <qflags.h>
 #include <qlist.h>
 #include <qstring.h>
 #include <qswap.h>

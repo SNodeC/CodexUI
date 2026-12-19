@@ -42,9 +42,6 @@
 #include "codex/nodegraph/ThreadChannels.h"
 #include "codex/nodegraph/Value.h"
 
-#include <utils/Config.h>
-#include <utils/Timeval.h>
-
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QFileDevice>
@@ -66,12 +63,14 @@
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <qiodevice.h>
 #include <ranges>
 #include <span>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <utils/Config.h>
 #include <variant>
 #include <vector>
 
@@ -3357,12 +3356,12 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                       }
                   }
                   if (apply) {
-                      selection = [&, config, key, label, apply = std::move(apply), sni = parameters.value("sni", nlohmann::json{})] {
+                      selection = [&, key, label, apply = std::move(apply), sni = parameters.value("sni", nlohmann::json{})] {
                           apply();
-                          if constexpr (requires { config->getSni(); }) {
-                              if (sni.is_string()) {
-                                  config->setSni(sni.get<std::string>());
-                                  config->Tls::option("--sni")->promoteDefault();
+                          if constexpr (requires { instance.getConfig()->getSni(); }) {
+                              if (auto* const tlsConfig = instance.getConfig(); sni.is_string()) {
+                                  tlsConfig->setSni(sni.get<std::string>());
+                                  tlsConfig->Tls::option("--sni")->promoteDefault();
                               }
                           }
                           selectClient(instance, key, label);

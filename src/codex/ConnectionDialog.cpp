@@ -13,13 +13,13 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QSpinBox>
 #include <QtCore/qobjectdefs.h>
 #include <cstddef>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <qcombobox.h>
 #include <qlist.h>
+#include <qmargins.h>
 #include <qnamespace.h>
 #include <qstring.h>
 #include <qtypes.h>
