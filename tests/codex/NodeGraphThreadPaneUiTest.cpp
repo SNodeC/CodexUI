@@ -25,6 +25,7 @@
 #include <QColor>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QCursor>
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -819,7 +820,10 @@ namespace codexui::codex {
             const auto currentBeforeContext = tree->currentIndex();
             const auto selectionBeforeContext = tree->selectionModel()->selectedRows();
             const auto activeBeforeContext = selected;
-            click(tree->viewport(), tree->visualItemRect(ungrouped).center(), Qt::RightButton);
+            const auto contextPoint = tree->visualItemRect(ungrouped).center();
+            QCursor::setPos(tree->viewport()->mapToGlobal(contextPoint));
+            QApplication::processEvents();
+            click(tree->viewport(), contextPoint, Qt::RightButton);
             passed &= require(tree->currentIndex() == currentBeforeContext &&
                                   tree->selectionModel()->selectedRows() == selectionBeforeContext && selected == activeBeforeContext,
                               "an outer-tree context click preserves the current conversation and shared selection");
@@ -846,8 +850,8 @@ namespace codexui::codex {
                 }
                 QToolTip::hideText();
             };
-            hover(tree->viewport(), tree->visualItemRect(ungrouped).center(), description, "thread-id-details");
-            tree->customContextMenuRequested(tree->visualItemRect(ungrouped).center());
+            hover(tree->viewport(), contextPoint, description, "thread-id-details");
+            tree->customContextMenuRequested(contextPoint);
             QApplication::processEvents();
             auto* threadMenu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
             passed &= require(threadMenu && threadMenu->toolTipsVisible(), "thread actions expose their hover information");
@@ -4536,8 +4540,7 @@ namespace codexui::codex {
                       << " no_op_stable=" << noOpStable << " resize_us=" << resizeMicros << " resize_stable=" << resizeStable
                       << " offscreen_animation_paints=" << offscreenAnimationPaints << " offscreen_timer_active=" << offscreenTimerActive
                       << " visible_animation_paints=" << visibleAnimationPaints << " visible_animation_ticks=" << visibleAnimationTicks
-                      << " visible_animation_ms=" << visibleAnimationMillis << " visible_paints_bounded=" << visiblePaintsBounded
-                      << '\n';
+                      << " visible_animation_ms=" << visibleAnimationMillis << " visible_paints_bounded=" << visiblePaintsBounded << '\n';
 
             gate(std::abs(actualDpr - expectedDpr) < 0.02, QStringLiteral("actual DPR did not match the requested profile"));
             gate(rootRows == static_cast<int>(snapshot->roots.size()), QStringLiteral("thread model cardinality is not exact"));
