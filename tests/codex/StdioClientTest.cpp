@@ -175,12 +175,20 @@ namespace {
         };
         std::string pid;
         if (mode == "missing" || mode == "exit") {
-            ok &= check(await([&] {
-                            return state.value("transportState", "") == "failure" &&
-                                   state.value("transportDetail", "").find(mode == "missing" ? "Failed to start" : "status 42") !=
-                                       std::string::npos;
-                        }),
-                        "launch and child exit failures reach the graph");
+            const bool failed = await([&] {
+                return state.value("transportState", "") == "failure";
+            });
+            ok &= check(failed, "private bridge failure reaches the graph");
+
+            if (failed) {
+                // posix_spawnp can report a failed exec directly or through child exit 127.
+                const auto detail = state.value("transportDetail", "");
+                const bool expected = mode == "missing" ? detail.starts_with("Failed to start private bridge: ") ||
+                                                              detail == "Private bridge exited unexpectedly with status 127"
+                                                        : detail == "Private bridge exited unexpectedly with status 42";
+                ok &= check(expected, ("unexpected private bridge failure: " + detail).c_str());
+                ok &= check(state.at("connectionId") == "" && state.at("role") == "", "failed bridge leaves no identity or role");
+            }
         } else {
             if (mode == "standalone") {
                 ok &= check(await([&] {
