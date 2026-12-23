@@ -53,7 +53,7 @@ See the [direct launch example](interaction-guide.md) for quoting. Inspect the i
 
 ## Migrate the listening probe
 
-The default readiness executable is now `codex-controller`. Manager runs the selected executable with `codex-controller --json --events=false` and the selected `codex-controller-<transport>` instance. This keeps observation reception off even when the native file enables events. The monitor still releases control and performs explicitly requested account operations. A private window reports readiness itself.
+The default readiness executable is now `codex-controller`. Manager runs the selected executable with `codex-controller --json` and the selected `codex-controller-<transport>` instance. AISuite 4 removed the observation options. Remove saved event settings from the probe configuration. The monitor still releases control and performs explicitly requested account operations. A private window reports readiness itself.
 
 In **Local tools**, review any saved readiness command that names `codex-bridge-client`. Choose the replacement deliberately. Custom executables remain as configured and must expose the current instance names in expanded help. In the selected native configuration replace the `codex-client` section with `codex-controller` and the `codex-bridge-client-` instance prefix with `codex-controller-`. Preserve file paths and connection values. Use **Check installed transports** and inspect the manual launch instructions. Version 1 files remain untouched and the active registry stays at version 2.
 

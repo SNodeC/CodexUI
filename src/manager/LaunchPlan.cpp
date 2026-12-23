@@ -43,7 +43,7 @@ namespace codexui::manager {
             Command c{program, {"--config-file", probe ? p.probeConfig : "/dev/null"}, {}, {}};
             c.arguments << prefix;
             if (probe) {
-                c.arguments << "--json" << "--events=false";
+                c.arguments << "--json";
             } else {
                 c.arguments << "--managed=true";
             }

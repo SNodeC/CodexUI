@@ -215,7 +215,7 @@ try {
         assert.equal(saved.version, 2);
         assert.equal(saved.profiles[0].deployment.controller.command, join(root, 'probe'));
         const probeLine = listening.instructions.split('\n').find(line => line.includes(join(root, 'probe')));
-        assert.ok(probeLine?.includes('--json') && probeLine.includes('--events=false') && probeLine.includes('codex-controller-unix'));
+        assert.ok(probeLine?.includes('--json') && !probeLine.includes('--events=false') && probeLine.includes('codex-controller-unix'));
         config.browser = {transport: 'ws', security: 'legacy', family: 'ipv4', host: '127.0.0.1', port: await availablePort(), endpoint: '/selected-profile'};
         config.name = 'Updated from another client';
         landing = createHttpServer(async (req, res) => {

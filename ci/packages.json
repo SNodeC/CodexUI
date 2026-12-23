@@ -6,7 +6,7 @@
   "depends_on": [
     {
       "package": "aisuite",
-      "version": ">=3.1.0,<4.0.0"
+      "version": ">=4.0.0,<5.0.0"
     },
     {
       "package": "snodec",

@@ -1372,7 +1372,7 @@ private slots:
             } else {
                 QVERIFY(plan.probe.arguments.contains("codex-controller-" + transport));
                 QVERIFY(plan.probe.arguments.contains("--json"));
-                QVERIFY(plan.probe.arguments.contains("--events=false"));
+                QVERIFY(!plan.probe.arguments.contains("--events=false"));
                 QVERIFY(plan.instructions(p).contains(plan.probe.shell()));
             }
             if (transport != "unix") {
