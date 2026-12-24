@@ -16,6 +16,7 @@
 #include <QEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
@@ -3732,10 +3733,15 @@ void ConversationView::paintEvent(QPaintEvent *event) {
   }
 }
 
-void ConversationView::mousePressEvent(QMouseEvent *event) {
-  window()->setAttribute(Qt::WA_KeyboardFocusChange, false);
-  QAbstractItemView::mousePressEvent(event);
-  updateFocusDecoration(currentIndex());
+void ConversationView::mousePressEvent(QMouseEvent* event) {
+    window()->setAttribute(Qt::WA_KeyboardFocusChange, false);
+
+    const bool autoScroll = hasAutoScroll();
+    setAutoScroll(autoScroll && event->button() != Qt::RightButton);
+    QAbstractItemView::mousePressEvent(event);
+    setAutoScroll(autoScroll);
+
+    updateFocusDecoration(currentIndex());
 }
 
 void ConversationView::resizeEvent(QResizeEvent *event) {

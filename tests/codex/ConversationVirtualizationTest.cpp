@@ -5769,6 +5769,33 @@ bool keyboardNavigationAndViewIsolation() {
                          second.verticalScrollBar()->value() == 100,
                      "oversized focused body spanning both edges does not "
                      "jump to an opposite card edge");
+
+    auto* textViewport = body->viewport();
+    const QPoint point = textViewport->mapFrom(second.viewport(), second.viewport()->rect().center());
+    QTextCursor selection = body->cursorForPosition(point);
+    selection.select(QTextCursor::BlockUnderCursor);
+    body->setTextCursor(selection);
+    const QString selectedText = selection.selectedText();
+    const int readingPosition = second.verticalScrollBar()->value();
+    const bool autoScroll = second.hasAutoScroll();
+
+    const QPoint global = textViewport->mapToGlobal(point);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), QPointF(global), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+    QApplication::sendEvent(textViewport, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), QPointF(global), Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(textViewport, &release);
+
+    // Qt can reveal the pressed row after the double-click interval.
+    const bool moved = waitUntil(
+        [&] {
+            return second.verticalScrollBar()->value() != readingPosition;
+        },
+        QApplication::doubleClickInterval() + 250);
+    result &= expect(!moved && readingPosition > 0 && second.hasAutoScroll() == autoScroll && !selectedText.isEmpty() &&
+                         body->textCursor().selectedText() == selectedText &&
+                         second.selectionModel()->isSelected(second.conversationModel()->index(0)),
+                     "right-clicking selected text preserves the reading position and selects the row");
+
     second.scrollTo(second.conversationModel()->index(7),
                     QAbstractItemView::PositionAtCenter);
     settle();
