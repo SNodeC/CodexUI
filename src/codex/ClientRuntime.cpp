@@ -890,7 +890,10 @@ void applyBridgeState(nodegraph::WorkerLogic &logic,
                                           sdk.controllerConnectionId().value_or(""),
                                           sdk.providerGeneration(),
                                           std::move(providerState),
-                                          jsonString(message, "reason")));
+                                          jsonString(message, "reason"),
+                                          kind == "bridge.controller" ? std::optional(message.contains("autonomousConnectionIds") &&
+                                                                                      message.at("autonomousConnectionIds").is_array())
+                                                                      : std::nullopt));
   }
 }
 

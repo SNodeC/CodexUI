@@ -1183,6 +1183,9 @@ test("pending request responses require current controller authority and resolve
     const session = new BrowserFrontendSession("ws://bridge.test/", () => socket);
     session.connect(); socket.open();
     await readyProvider(socket, "request-controller");
+    socket.receive({kind: "bridge.controller", controllerConnectionId: "request-controller", autonomousConnectionIds: ["agent"]});
+    assert.equal(session.model.connection().sharedControl, true);
+    assert.equal(session.canSubmit(), true);
 
     socket.receive(appserver({jsonrpc: "2.0", id: 77, method: "item/commandExecution/requestApproval", params: {
         threadId: "thread-request", turnId: "turn-request", itemId: "item-request", command: "echo safe",
@@ -1199,6 +1202,8 @@ test("pending request responses require current controller authority and resolve
     socket.receive({kind: "bridge.diagnostic", connectionId: "request-controller",
         code: "controller-release-rejected", message: "Please answer the pending app-server requests before handing over control."});
     assert.match(session.getSnapshot().notice, /answer the pending/u);
+    socket.receive({kind: "bridge.controller", controllerConnectionId: "request-controller", autonomousConnectionIds: []});
+    assert.equal(session.model.connection().sharedControl, true, "shared mode survives the agent disconnecting mid-prompt");
     assert.equal(session.canResolvePending(request), true);
     assert.equal(session.resolvePending(request, {choice: "accept"}), true);
     assert.equal(session.resolvePending(request, {choice: "accept"}), false);

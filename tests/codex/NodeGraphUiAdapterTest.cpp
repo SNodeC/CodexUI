@@ -1731,8 +1731,7 @@ bool pendingRequestsPreserveExactGraphAuthority() {
     auto write = graph.write();
     NodeState connectionState;
     connectionState.status = nodegraph::NodeStatus::Connected;
-    connectionState.fields = {{"role", "controller"},
-                              {"providerState", "ready"}};
+    connectionState.fields = {{"role", "controller"}, {"sharedControl", true}, {"providerState", "ready"}};
     static_cast<void>(write.upsert({NodeKind::Connection, "connection"},
                                    std::move(connectionState)));
     const NodeRef runtime = write.upsert({NodeKind::Runtime, "runtime"});
@@ -1807,6 +1806,7 @@ bool pendingRequestsPreserveExactGraphAuthority() {
                     current->target == actionable &&
                     recovery != actionable,
                 "same wire id remains two distinct exact Interaction targets");
+    passed &= require(current && current->sharedControl, "the current interaction carries the shared bridge warning");
     passed &= require(
         old && old->kind == PendingRequestKind::CommandApproval &&
             old->method == "item/commandExecution/requestApproval" &&

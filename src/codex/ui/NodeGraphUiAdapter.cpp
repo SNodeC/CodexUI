@@ -1001,6 +1001,10 @@ namespace codexui::codex::ui {
             const auto state = read.state(interaction);
             PendingRequestDescriptor request;
             request.target = interaction;
+            if (const auto connection = read.find({nodegraph::NodeKind::Connection, "connection"})) {
+                request.sharedControl = boolFromValue(valueMember(*read.state(connection), "sharedControl"));
+            }
+
             request.method = scalarTextFromValue(valueMember(*state, "method"));
             request.kind = PendingRequestPolicy::kindForMethod(request.method);
             request.error = scalarTextFromValue(valueMember(*state, "error"));

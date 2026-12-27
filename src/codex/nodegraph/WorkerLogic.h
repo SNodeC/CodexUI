@@ -91,10 +91,13 @@ public:
 
   // CodexBridge supplies its complete current addressing/provider facts. A
   // stale provider generation cannot replace newer provider state.
-  [[nodiscard]] ChannelSendStatus bridgeState(
-      std::string connectionId, std::string role,
-      std::string controllerConnectionId, std::uint64_t providerGeneration,
-      std::optional<std::string> providerState, std::string detail = {});
+  [[nodiscard]] ChannelSendStatus bridgeState(std::string connectionId,
+                                              std::string role,
+                                              std::string controllerConnectionId,
+                                              std::uint64_t providerGeneration,
+                                              std::optional<std::string> providerState,
+                                              std::string detail = {},
+                                              std::optional<bool> sharedControl = {});
 
   [[nodiscard]] ChannelSendStatus connectionSettings(Value::Object settings);
   // Current paging/capability facts, owned by the worker, projected by Qt.

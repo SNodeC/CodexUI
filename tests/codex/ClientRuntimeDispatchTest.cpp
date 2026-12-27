@@ -2856,6 +2856,19 @@ namespace codexui::codex {
                 expect(!bridge.receiveAppServer(200ms), "worker membership revalidation blocks a removed thread target");
             }
 
+            expect(bridge.send({{"kind", "bridge.controller"},
+                                {"controllerConnectionId", "runtime-test"},
+                                {"autonomousConnectionIds", nlohmann::json::array({"agent"})}}) &&
+                       waitUntil([&] {
+                           auto read = runtime.graph().tryRead();
+                           const auto connection = read ? read->find({NodeKind::Connection, "connection"}) : NodeRef{};
+                           const auto state = connection ? read->state(connection) : nullptr;
+
+                           return state && boolFromValue(valueMember(*state, "sharedControl")) &&
+                                  exactStringFromValue(valueMember(*state, "role")) == "controller";
+                       }),
+                   "an autonomous grant preserves interactive access and flags shared prompts");
+
             expect(bridge.appServerRequest("generation-input",
                                            "item/tool/requestUserInput",
                                            {{"threadId", "runtime-thread"},

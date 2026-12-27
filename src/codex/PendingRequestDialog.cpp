@@ -214,6 +214,9 @@ PendingRequestDialog::present(const PendingRequestDescriptor& request,
     root->setContentsMargins(18, 16, 18, 16);
     root->setSpacing(10);
     root->addWidget(wrapped(dialogTitle, "heading"));
+    if (request.sharedControl) {
+        root->addWidget(wrapped(text(PendingRequestPolicy::sharedWarning)));
+    }
 
     auto* scroll = dialog.formScrollArea();
     auto* content = new QWidget;

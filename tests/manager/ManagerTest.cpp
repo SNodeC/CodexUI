@@ -242,7 +242,8 @@ namespace {
                 } else if (line == "release") {
                     std::cout << (authMode.contains("controller")
                                       ? "{\"kind\":\"bridge.controller\",\"controllerConnectionId\":\"other-ui\"}\n"
-                                      : "{\"kind\":\"bridge.controller\",\"controllerConnectionId\":null}\n")
+                                      : "{\"kind\":\"bridge.controller\",\"controllerConnectionId\":null,\"autonomousConnectionIds\":["
+                                        "\"agent\"]}\n")
                               << std::flush;
                     ++releases;
                     if (qEnvironmentVariableIsSet("CODEXMANAGER_RECLAIM_CONTROL")) {

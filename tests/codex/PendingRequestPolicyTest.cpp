@@ -98,6 +98,12 @@ bool verifyKindsAndPresentation() {
                        PendingRequestKind::Unsupported)) == "Thread: thread-1",
                    "empty request detail preserves its visible context");
 
+  detailed.sharedControl = true;
+  const auto sharedDetail = PendingRequestPolicy::detail(detailed);
+  passed &= expect(sharedDetail.find("Automated input") != std::string::npos && sharedDetail.find("make test") != std::string::npos &&
+                       sharedDetail.find("thread-1") != std::string::npos && detail.find("Automated input") == std::string::npos,
+                   "shared control warns without attributing the prompt or hiding the operation");
+
   PendingRequestDescriptor dynamic =
       descriptor(PendingRequestKind::DynamicToolCall,
                  {{"callId", "call-1"},

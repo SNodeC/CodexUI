@@ -1471,7 +1471,8 @@ function Conversation({session, paneControls, onInspect, usage, onRequestWorkspa
         </div>
         <div ref={composerDock} className="composer-dock"
             onPointerDownCapture={acknowledgeVisibleResult} onKeyDownCapture={acknowledgeVisibleResult} onWheelCapture={acknowledgeVisibleResult}>
-            {attention && <div className="attention-strip" role="status"><span>A Codex request needs attention · {humanize(attention.kind)}</span>
+            {attention && <div className="attention-strip" role="status"><span>A Codex request needs attention · {humanize(attention.kind)}
+                {session.model.connection().sharedControl && <small> {sharedWarning}</small>}</span>
                 <button onClick={() => onInspect("requests")}>Review {session.model.pendingRequestPresentations().size} request(s)</button>
                 {pendingDecisionOptions(attention).filter(decision => !decision.requiresInput && decision.value !== "submit").slice(0, 2).map(decision => <button key={decision.value} disabled={!session.canResolvePending(attention)} onClick={() => session.resolvePending(attention, {choice: decision.value})}>{decision.label}</button>)}
             </div>}
@@ -1716,6 +1717,8 @@ export function AsyncQuestionDialog({session, card, presentationKey, onClose}: {
     </dialog>;
 }
 
+const sharedWarning = "Automated input may have triggered this request.";
+
 function RequestCard({request, session, onSubmit}: {request: PendingRequestPresentation; session: BrowserFrontendSession; onSubmit?: (submission: PendingRequestSubmission) => Promise<boolean>}) {
     const raw = request.raw && typeof request.raw === "object" ? request.raw as Record<string, unknown> : {};
     const decisions = pendingDecisionOptions(request).filter(decision => !onSubmit || decision.value === "submit");
@@ -1767,6 +1770,7 @@ function RequestCard({request, session, onSubmit}: {request: PendingRequestPrese
     }));
     return <div className="request-card" aria-busy={resolving || undefined}>
         {!onSubmit && <strong>{humanize(request.kind)}</strong>}
+        {!onSubmit && session.model.connection().sharedControl && <p>{sharedWarning}</p>}
         {!onSubmit && details.entries.length > 0 && <dl className="request-details">{details.entries.filter(detail => !form || !detail.path.startsWith("requestedSchema")).map((detail, index) => <div key={`${detail.path}-${index}`}>
             <dt>{detail.path.split(" / ").map(humanize).join(" / ")}</dt><dd>{detail.value}</dd></div>)}
             {details.truncated && <div><dt>Additional detail</dt><dd>Too large to display safely</dd></div>}</dl>}

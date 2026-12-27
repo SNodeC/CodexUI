@@ -107,6 +107,7 @@ export interface PendingRequestPresentation {
 
 export interface ConnectionPresentation {
     connected: boolean;
+    sharedControl?: boolean;
     retrying: boolean;
     generation: number;
     providerGeneration: number;
@@ -585,6 +586,13 @@ export class PresentationModel {
         if (event.kind !== "event") return "rejected";
         const type = event.type;
         const authority = event.authority;
+        if (type === "connection.controller" || type === "connection.lifecycle") {
+            if (type === "connection.controller" && member(data, "sharedControl") === true) {
+                this.connectionState.sharedControl = true;
+            } else {
+                delete this.connectionState.sharedControl;
+            }
+        }
         if (type === "connection.lifecycle") {
             this.connectionState.generation = generation;
             const lifecycle = stringMember(data, "state");

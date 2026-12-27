@@ -1013,6 +1013,10 @@ PendingRequestPolicy::dialogTitle(PendingRequestKind kind) noexcept {
 std::string
 PendingRequestPolicy::detail(const PendingRequestDescriptor &request) {
   std::vector<std::string> parts;
+  if (request.sharedControl) {
+      parts.emplace_back(sharedWarning);
+  }
+
   appendDetail(parts, "Thread: ", request.threadId);
   if (!request.threadTitle.empty() && request.threadTitle != request.threadId)
     appendDetail(parts, "Title: ", request.threadTitle);

@@ -149,7 +149,7 @@ See [Connection and controller ownership](docs/guides/interaction-guide.md#conne
 
 **CodexUI / CodexWUI** ↔ **AISuite bridge** ↔ **Codex app-server**
 
-The bridge allows multiple frontends to follow the same app-server session, with one controller at a time and policy-limited observers. Controller status is distinct from the agent's approval and sandbox settings.
+The bridge allows multiple frontends to follow the same app-server session, with one interactive controller and policy-limited observers. A bridge started with `codex --bridge-shared-control=true` also accepts autonomous input on the same thread. Controller status is distinct from the agent's approval and sandbox settings.
 
 On the native side, a SNode.C worker owns protocol processing and writes one shared `NodeGraph`; Qt projects that state into widgets. The browser uses AISuite's TypeScript SDK and its own presentation state. Neither frontend replaces app-server's persistent history or tool execution.
 

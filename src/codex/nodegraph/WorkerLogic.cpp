@@ -298,6 +298,7 @@ void clearBridgeFields(NodeGraph::WriteAccess &write, const NodeRef &connection,
   write.setField(connection, "connectionId", Value(std::string{}));
   write.setField(connection, "role", Value(std::string{}));
   write.setField(connection, "controllerConnectionId", Value(std::string{}));
+  write.eraseField(connection, "sharedControl");
   if (clearProviderGeneration)
     write.setField(connection, "providerGeneration", Value(std::uint64_t{0}));
   write.setField(connection, "providerState", Value(std::string{}));
@@ -421,54 +422,53 @@ ChannelSendStatus WorkerLogic::transportEvent(std::string state,
   return publish(std::move(change));
 }
 
-ChannelSendStatus WorkerLogic::bridgeState(
-    std::string connectionId, std::string role,
-    std::string controllerConnectionId, std::uint64_t providerGeneration,
-    std::optional<std::string> providerState, std::string detail) {
-  GraphChange change;
-  bool resetProvider = false;
-  std::uint64_t providerAuthorityRevision = 0;
-  {
-    auto write = graph_.write();
-    const NodeRef connection = connectionNode(write);
-    const std::uint64_t currentProviderGeneration =
-        connectionGenerations(write).provider;
-    if (providerState && providerGeneration < currentProviderGeneration) {
-      change = write.finish();
-    } else {
-      resetProvider =
-          providerState && providerGeneration > currentProviderGeneration;
-      const std::string resetReason =
-          resetProvider
-              ? (detail.empty() ? "The provider generation changed" : detail)
-              : std::string{};
-      write.setField(connection, "connectionId",
-                     Value(std::move(connectionId)));
-      if (role != "controller") {
-          for (const auto& node : write.orderedNodes()) {
-              if (node->id().kind == NodeKind::Thread && valueMember(*write.state(node), "subscriptionPhase")) {
-                  write.setField(node, "subscriptionPhase", Value("paused"));
-                  write.eraseField(node, "resumeOptions");
-              }
-          }
-      }
-      write.setField(connection, "role", Value(std::move(role)));
-      write.setField(connection, "controllerConnectionId",
-                     Value(std::move(controllerConnectionId)));
-      if (providerState) {
-        write.setField(connection, "providerGeneration",
-                       Value(providerGeneration));
-        write.setField(connection, "providerState",
-                       Value(std::move(*providerState)));
-        write.setField(connection, "providerDetail", Value(std::move(detail)));
-      }
-      if (resetProvider)
-        providerAuthorityRevision = resetProviderDerived(write, resetReason);
-      change = write.finish();
+ChannelSendStatus WorkerLogic::bridgeState(std::string connectionId,
+                                           std::string role,
+                                           std::string controllerConnectionId,
+                                           std::uint64_t providerGeneration,
+                                           std::optional<std::string> providerState,
+                                           std::string detail,
+                                           std::optional<bool> sharedControl) {
+    GraphChange change;
+    bool resetProvider = false;
+    std::uint64_t providerAuthorityRevision = 0;
+    {
+        auto write = graph_.write();
+        const NodeRef connection = connectionNode(write);
+        const std::uint64_t currentProviderGeneration = connectionGenerations(write).provider;
+        if (providerState && providerGeneration < currentProviderGeneration) {
+            change = write.finish();
+        } else {
+            resetProvider = providerState && providerGeneration > currentProviderGeneration;
+            const std::string resetReason = resetProvider ? (detail.empty() ? "The provider generation changed" : detail) : std::string{};
+            write.setField(connection, "connectionId", Value(std::move(connectionId)));
+            if (role != "controller") {
+                for (const auto& node : write.orderedNodes()) {
+                    if (node->id().kind == NodeKind::Thread && valueMember(*write.state(node), "subscriptionPhase")) {
+                        write.setField(node, "subscriptionPhase", Value("paused"));
+                        write.eraseField(node, "resumeOptions");
+                    }
+                }
+            }
+            write.setField(connection, "role", Value(std::move(role)));
+            write.setField(connection, "controllerConnectionId", Value(std::move(controllerConnectionId)));
+            if (sharedControl) {
+                write.setField(connection, "sharedControl", Value(*sharedControl));
+            }
+
+            if (providerState) {
+                write.setField(connection, "providerGeneration", Value(providerGeneration));
+                write.setField(connection, "providerState", Value(std::move(*providerState)));
+                write.setField(connection, "providerDetail", Value(std::move(detail)));
+            }
+            if (resetProvider) {
+                providerAuthorityRevision = resetProviderDerived(write, resetReason);
+            }
+            change = write.finish();
+        }
     }
-  }
-  change.providerAuthorityRevision = providerAuthorityRevision;
-  return publish(std::move(change));
+    change.providerAuthorityRevision = providerAuthorityRevision;
+    return publish(std::move(change));
 }
 
 ChannelSendStatus WorkerLogic::connectionSettings(Value::Object settings) {

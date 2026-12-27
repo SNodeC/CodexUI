@@ -84,6 +84,7 @@ struct PendingRequestDescriptor {
       PendingRequestAvailability::Unavailable;
   std::string error;
   std::optional<PendingRequestSubmission> retainedSubmission;
+  bool sharedControl = false;
 
   bool operator==(const PendingRequestDescriptor &) const = default;
 };
@@ -95,6 +96,8 @@ using PendingRequestResponse = std::variant<nlohmann::json, std::string>;
 class PendingRequestPolicy final {
 public:
   PendingRequestPolicy() = delete;
+
+  static constexpr std::string_view sharedWarning = "Automated input may have triggered this request.";
 
   [[nodiscard]] static nlohmann::json asyncQuestionRequest(const nlohmann::json& questions);
   [[nodiscard]] static std::optional<std::string>

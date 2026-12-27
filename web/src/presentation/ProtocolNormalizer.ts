@@ -148,7 +148,8 @@ export class ProtocolNormalizer {
         if (kind === "bridge.controller") {
             this.emitEvent(
                 "connection.controller",
-                {controllerConnectionId: member(value, "controllerConnectionId")},
+                {controllerConnectionId: member(value, "controllerConnectionId"),
+                    ...(Array.isArray(member(value, "autonomousConnectionIds")) ? {sharedControl: true} : {})},
                 "replace",
             );
             return;
