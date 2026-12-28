@@ -25,7 +25,6 @@
 #include <QColor>
 #include <QComboBox>
 #include <QContextMenuEvent>
-#include <QCursor>
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
