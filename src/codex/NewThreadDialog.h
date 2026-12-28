@@ -18,6 +18,7 @@ class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QPushButton;
 
 namespace codexui::codex {
 
@@ -45,6 +46,7 @@ public:
                     FileSelectionDialog::Access filesystem = {});
 
     [[nodiscard]] NewThreadDraft draft() const;
+    void loadInstructions(std::optional<QString> current, QString error, bool unsaved);
 
 private:
     void acceptDraft();
@@ -56,6 +58,7 @@ private:
     QCheckBox* ephemeral = nullptr;
     QCheckBox* replaceBase = nullptr;
     QCheckBox* replaceDeveloper = nullptr;
+    QPushButton* create = nullptr;
     QLabel* errorLabel = nullptr;
 };
 

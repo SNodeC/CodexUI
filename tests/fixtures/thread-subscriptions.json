@@ -1,12 +1,25 @@
 {
+  "prefix": "CodexUI custom developer instructions\n\nOnly the most recent set of CodexUI custom developer instructions in this thread is active. Each set is complete and self-contained. All earlier sets are obsolete and must be disregarded in their entirety, including instructions that do not conflict with the current set.\n\nAn empty set means that no CodexUI custom developer instructions are active.\n\nCurrent instructions\n\n",
   "cases": [
-    {"name": "closure after acknowledgement", "status": "unsubscribed", "options": {"developerInstructions": "  Revised instructions\n"}},
-    {"name": "closure before acknowledgement", "status": "unsubscribed", "closeBeforeAck": true, "options": {"developerInstructions": ""}},
+    {"name": "closure after acknowledgement", "status": "unsubscribed", "options": {}},
+    {"name": "closure before acknowledgement", "status": "unsubscribed", "closeBeforeAck": true, "options": {}},
     {"name": "already unloaded response", "status": "notLoaded", "options": {"baseInstructions": "Replacement base"}},
-    {"name": "cancel before acknowledgement", "status": "unsubscribed", "cancelBeforeAck": true, "options": {"developerInstructions": "Cancelled"}},
-    {"name": "cancel after acknowledgement", "status": "unsubscribed", "cancelAfterAck": true, "options": {"developerInstructions": "Cancelled"}},
-    {"name": "unmaterialized rollout", "failure": "persistence", "options": {"developerInstructions": "Preserve me"}},
-    {"name": "unsubscribe failure", "failure": "unsubscribe", "options": {"developerInstructions": "Preserve me"}},
-    {"name": "resume failure", "status": "unsubscribed", "failure": "resume", "options": {"developerInstructions": "Preserve me"}}
+    {"name": "duplicate unsubscribe before acknowledgement", "status": "unsubscribed", "duplicateBeforeAck": true, "options": {}},
+    {"name": "duplicate unsubscribe after acknowledgement", "status": "unsubscribed", "duplicateAfterAck": true, "options": {}},
+    {"name": "unmaterialized rollout", "failure": "persistence", "options": {}},
+    {"name": "unsubscribe failure", "failure": "unsubscribe", "options": {}},
+    {"name": "resume failure", "status": "unsubscribed", "failure": "resume", "options": {"cwd": "/retry", "baseInstructions": "Failed draft"}}
+  ],
+  "edits": [
+    {"edit": "  New set\n"},
+    {"edit": "", "resume": true},
+    {"edit": "old"},
+    {"edit": "retry", "failure": "save"},
+    {"edit": "reject", "failure": "inject"},
+    {"edit": "stale", "failure": "stale"},
+    {"edit": "full", "failure": "full"},
+    {"edit": "incomplete", "failure": "page"},
+    {"edit": "busy", "failure": "active"},
+    {"edit": "invalid", "failure": "malformed"}
   ]
 }

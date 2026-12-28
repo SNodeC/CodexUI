@@ -13,6 +13,19 @@
 
 namespace codexui::nodegraph {
 
+    void WorkerLogic::instructionHistory(const NodeRef& thread, Value::Object history) {
+        auto write = graph_.write();
+        if (thread && write.find(thread->id()) == thread) {
+            if (history.empty()) {
+                write.eraseField(thread, "instructionHistory");
+            } else {
+                write.setField(thread, "instructionHistory", Value(std::move(history)));
+            }
+        }
+
+        static_cast<void>(publish(write.finish()));
+    }
+
     ChannelSendStatus WorkerLogic::threadSubscription(const NodeRef& thread, std::string phase, std::optional<Value::Object> options) {
         auto write = graph_.write();
         if (thread && write.find(thread->id()) == thread) {
@@ -59,9 +72,7 @@ namespace codexui::nodegraph {
         } else {
             for (const auto& operation : read.related(thread, RelationKind::PendingOperation)) {
                 const std::string method = exactStringFromValue(valueMember(*read.state(operation), "method"));
-                if ((method == "thread/unsubscribe" || method == "fs/getMetadata") &&
-                    !(action == NodeActionKind::Unsubscribe &&
-                      exactStringFromValue(valueMember(*state, "subscriptionPhase")) == "unsubscribing")) {
+                if (method == "thread/unsubscribe" || method == "fs/getMetadata" || method == "thread/inject_items") {
                     reason = "Wait for the pending subscription operation.";
                 } else if (method == "thread/resume") {
                     reason = "Thread context is loading; wait for app-server confirmation.";
@@ -1110,6 +1121,12 @@ WorkerLogic::completeCreatedThread(DecodedMessage result, PromptCommand& command
             }
             // thread/start supplies the complete initial authority, including display readiness.
             updateThreadHydration(write, authoritative, "ready", {});
+            const auto* developer = valueMember(command.options, "developerInstructions");
+            if (developer && developer->asString() && !developer->asString()->empty() &&
+                !boolFromValue(valueMember(command.options, "ephemeral"))) {
+                write.setField(authoritative, "instructionHistory", Value(Value::Object{{"initial", *developer}}));
+            }
+
             for (const std::string_view key : {std::string_view("localActivityAt"),
                                                std::string_view("localPromptActivityAt"),
                                                std::string_view("confirmedLocalPromptActivityAt"),

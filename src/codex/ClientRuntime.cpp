@@ -53,6 +53,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <compare>
 #include <cstdint>
@@ -114,13 +115,25 @@ std::string resultError(const nlohmann::json &raw) {
   return message.empty() ? "Codex operation failed" : message;
 }
 
+constexpr auto InstructionType = "codexui.developerInstructions";
+constexpr auto InstructionPrefix = R"(CodexUI custom developer instructions
+
+Only the most recent set of CodexUI custom developer instructions in this thread is active. Each set is complete and self-contained. All earlier sets are obsolete and must be disregarded in their entirety, including instructions that do not conflict with the current set.
+
+An empty set means that no CodexUI custom developer instructions are active.
+
+Current instructions
+
+)";
+
 std::optional<std::int64_t> threadActivityAt(std::string_view method) noexcept {
-  if (method == "thread/read" || method == "thread/resume" ||
-      method == "thread/turns/list" || method == "thread/items/list")
-    return std::nullopt;
-  return std::chrono::duration_cast<std::chrono::seconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
+    std::optional<std::int64_t> time;
+    if (method != "thread/read" && method != "thread/resume" && !method.starts_with("thread/attachment/") &&
+        method != "thread/turns/list" && method != "thread/items/list") {
+        time = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    return time;
 }
 
 std::int64_t wallClockMilliseconds() noexcept {
@@ -276,8 +289,13 @@ std::string_view nodeActionDiagnosticSubject(nodegraph::NodeActionKind kind) {
         case Reload:
             subject = "thread/turns/list";
             break;
-        case Resume:
+        case ReadDeveloperInstructions:
+            subject = "thread/attachment/list";
+            break;
         case ChangeDeveloperInstructions:
+            subject = "thread/inject_items";
+            break;
+        case Resume:
             subject = "thread/resume";
             break;
         case Unsubscribe:
@@ -1041,6 +1059,9 @@ std::string dispatchRequest(codex::frontend::CodexBridge &sdk,
       [&workerLogic, completed = std::move(completed)](
           RequestOutcome outcome, nodegraph::DecodedMessage decoded) mutable {
         const nodegraph::NodeRef expected = decoded.expectedNode;
+        if constexpr (std::string_view(Operation::method).starts_with("thread/attachment/")) {
+            outcome.payload = std::move(decoded.payload);
+        }
         const nodegraph::WorkerApplyResult applied =
             workerLogic.applyDetailed(std::move(decoded));
         outcome.stale = expected && applied.primary != expected;
@@ -1199,7 +1220,7 @@ int runClientRuntime(Configuration &configuration, nodegraph::NodeGraph &graph,
   std::function<void()> requestAccountUsage;
   std::function<void(std::string)> hydrateHistoricalChildren;
   std::function<void(std::string)> refreshRevertedHistory;
-  std::function<void(std::string)> resumeAfterClose;
+  std::function<void(std::string)> saveInitialInstructions;
 
   const auto publishTransportEvent = [&channels, &clearTransientState, &protocolDiagnostics, &workerLogic](std::string state,
                                                                                                            std::string detail = {}) {
@@ -1422,9 +1443,9 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                                       {},                                                                                                  \
                                       {}}));                                                                                               \
         constexpr std::string_view appliedMethod = codex::generated::server_notifications::OperationName::method;                          \
-        if constexpr (appliedMethod == "thread/closed" || appliedMethod == "thread/status/changed") {                                      \
-            if (resumeAfterClose) {                                                                                                        \
-                resumeAfterClose(jsonString(notification.getPayload(), "threadId"));                                                       \
+        if constexpr (appliedMethod == "turn/completed") {                                                                                 \
+            if (saveInitialInstructions) {                                                                                                 \
+                saveInitialInstructions(jsonString(notification.getPayload(), "threadId"));                                                \
             }                                                                                                                              \
         }                                                                                                                                  \
         if constexpr (appliedMethod == "thread/reverted") {                                                                                \
@@ -1861,36 +1882,169 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
     return result;
   };
 
-  const auto resumeThread = [&](const nodegraph::NodeRef& thread, nodegraph::Value::Object options) {
-      static_cast<void>(workerLogic.threadSubscription(thread, "resuming", options));
-      auto parameters = jsonObject(std::move(options));
-      parameters["threadId"] = thread->id().canonical;
-      parameters["excludeTurns"] = true;
-      dispatchRequest<codex::generated::client_requests::ThreadResume>(
-          sdk, std::move(parameters), workerLogic, thread, [&, thread](RequestOutcome outcome) {
-              const auto state = currentNodeState(thread);
-              if (!outcome.stale && state && exactStringFromValue(valueMember(*state, "subscriptionPhase")) == "resuming") {
-                  const bool loaded =
-                      outcome.ok && outcome.threadId == thread->id().canonical && state->status != nodegraph::NodeStatus::NotLoaded;
-                  const auto* retained = valueMember(*state, "resumeOptions");
-                  static_cast<void>(workerLogic.threadSubscription(
-                      thread,
-                      loaded ? "" : "paused",
-                      !loaded && retained && retained->asObject() ? std::optional(*retained->asObject()) : std::nullopt));
-                  if (!loaded) {
-                      showNotice(outcome.ok ? "Resume did not confirm a loaded thread." : outcome.error);
+  const auto instructionHistory = [&](const nodegraph::NodeRef& thread) {
+      const auto state = currentNodeState(thread);
+      const auto* history = state ? valueMember(*state, "instructionHistory") : nullptr;
+
+      return history && history->asObject() ? jsonObject(*history->asObject()) : nlohmann::json::object();
+  };
+
+  const auto editing = [&](const nodegraph::NodeRef& thread) {
+      const auto state = currentNodeState(thread);
+
+      return sdk.isController() && sdk.providerReady() && state &&
+             exactStringFromValue(valueMember(*state, "subscriptionPhase")) == "saving";
+  };
+
+  const auto saveInstructions = [&](const nodegraph::NodeRef& thread, std::string body, std::string key) {
+      dispatchRequest<codex::generated::client_requests::ThreadAttachmentAdd>(
+          sdk,
+          {{"threadId", thread->id().canonical}, {"attachmentType", InstructionType}, {"identityKey", key}, {"payload", body}},
+          workerLogic,
+          thread,
+          [&, thread, body, key](RequestOutcome outcome) {
+              if (!outcome.stale && editing(thread)) {
+                  const auto result = jsonObject(std::move(outcome.payload));
+                  const auto item = result.value("attachment", nlohmann::json{});
+                  const bool saved = outcome.ok && jsonString(item, "attachmentType") == InstructionType &&
+                                     jsonString(item, "identityKey") == key && item.contains("payload") && item["payload"] == body;
+                  workerLogic.instructionHistory(thread,
+                                                 saved ? nodegraph::Value::Object{} : decodedObject({{"unsaved", body}, {"key", key}}));
+                  static_cast<void>(workerLogic.threadSubscription(thread, ""));
+                  if (!saved) {
+                      showNotice("Instructions applied, but history was not confirmed. Reopen to retry saving. " + outcome.error);
                   }
               }
           });
   };
-  resumeAfterClose = [&](std::string id) {
+
+  saveInitialInstructions = [&](std::string id) {
       const auto thread = currentNode({nodegraph::NodeKind::Thread, std::move(id)});
-      const auto state = currentNodeState(thread);
-      const auto* options = state ? valueMember(*state, "resumeOptions") : nullptr;
-      if (state && state->status == nodegraph::NodeStatus::NotLoaded && options && options->asObject() &&
-          exactStringFromValue(valueMember(*state, "subscriptionPhase")) == "waiting" && sdk.isController() && sdk.providerReady()) {
-          resumeThread(thread, *options->asObject());
+      const auto history = instructionHistory(thread);
+      if (history.contains("initial") && sdk.isController() && sdk.providerReady()) {
+          workerLogic.instructionHistory(thread, {});
+          static_cast<void>(workerLogic.threadSubscription(thread, "saving"));
+          saveInstructions(thread, jsonString(history, "initial"), "1");
       }
+  };
+
+  const auto readInstructions = [&](const nodegraph::NodeRef& thread, std::string token, auto completed) {
+      dispatchRequest<codex::generated::client_requests::ThreadAttachmentList>(
+          sdk,
+          {{"threadId", thread->id().canonical}, {"limit", 100}},
+          workerLogic,
+          thread,
+          [&, thread, token, completed](RequestOutcome outcome) {
+              if (!outcome.stale && currentNodeState(thread) && sdk.isController()) {
+                  auto page = jsonObject(std::move(outcome.payload));
+                  const auto& data = page["data"];
+                  bool valid = outcome.ok && data.is_array() && page["nextCursor"].is_null();
+                  int revision = 0;
+                  nlohmann::json history{{"token", token}, {"id", ""}, {"full", data.size() >= 100}};
+                  for (const auto& item : data) {
+                      if (jsonString(item, "attachmentType") == InstructionType) {
+                          const auto key = jsonString(item, "identityKey");
+                          int number = 0;
+                          const auto parsed = std::from_chars(key.data(), key.data() + key.size(), number);
+                          if (parsed.ec != std::errc{} || number <= 0 || number >= 2147483647 || key != std::to_string(number) ||
+                              !item.contains("payload") || !item["payload"].is_string() || jsonString(item, "id").empty()) {
+                              valid = false;
+                          } else if (number > revision) {
+                              revision = number;
+                              history["id"] = item["id"];
+                              history["text"] = item["payload"];
+                          }
+                      }
+                  }
+
+                  history["key"] = std::to_string(revision + 1);
+                  const auto previous = instructionHistory(thread);
+                  if (previous.contains("unsaved") && previous.at("key") == history["key"]) {
+                      history["unsaved"] = previous.at("unsaved");
+                  } else if (previous.contains("unsaved") && (!history.contains("text") || previous.at("unsaved") != history["text"])) {
+                      valid = false;
+                  }
+                  if (!valid) {
+                      history = previous;
+                      history["token"] = token;
+                      history["error"] = "Could not verify developer instruction history. " + outcome.error;
+                  }
+
+                  completed(std::move(history));
+              }
+          });
+  };
+
+  const auto changeInstructions = [&](const nodegraph::NodeRef& thread, nodegraph::Value::Object options, bool fork = false) {
+      static_cast<void>(workerLogic.threadSubscription(thread, "saving", options));
+      const auto token = exactStringFromValue(valueMember(options, "instructionRequest"));
+      const auto body = exactStringFromValue(valueMember(options, "developerInstructions"));
+      readInstructions(thread, token, [&, thread, body, token, fork](const nlohmann::json& history) {
+          if (editing(thread)) {
+              const auto opened = instructionHistory(thread);
+              std::string error = jsonString(history, "error");
+              const bool retry = history.contains("unsaved") && history["unsaved"] == body;
+              const auto state = currentNodeState(thread);
+              if (error.empty() && !fork &&
+                  (token.empty() || jsonString(opened, "token") != token || !opened.contains("id") || opened.at("id") != history["id"])) {
+                  error = "Developer instructions changed. Reopen the dialog.";
+              } else if (!state || state->status == nodegraph::NodeStatus::NotLoaded || state->status == nodegraph::NodeStatus::Running) {
+                  error = "The thread must be loaded and idle to change instructions.";
+              }
+              if (!error.empty() || (!history.contains("unsaved") && history.contains("text") && history["text"] == body)) {
+                  static_cast<void>(workerLogic.threadSubscription(thread, ""));
+              } else if (history.at("full") || nlohmann::json(body).dump().size() > 65536) {
+                  error = "Instruction history is full or the new text is too large.";
+                  static_cast<void>(workerLogic.threadSubscription(thread, ""));
+              } else if (retry) {
+                  saveInstructions(thread, body, jsonString(history, "key"));
+              } else {
+                  const nlohmann::json content{{"type", "input_text"}, {"text", InstructionPrefix + body}};
+                  const nlohmann::json message{{"type", "message"}, {"role", "developer"}, {"content", {content}}};
+                  dispatchRequest<codex::generated::client_requests::ThreadInjectItems>(
+                      sdk,
+                      {{"threadId", thread->id().canonical}, {"items", {message}}},
+                      workerLogic,
+                      thread,
+                      [&, thread, body, key = jsonString(history, "key")](RequestOutcome outcome) {
+                          if (!outcome.stale && editing(thread)) {
+                              if (outcome.ok) {
+                                  saveInstructions(thread, body, key);
+                              } else {
+                                  static_cast<void>(workerLogic.threadSubscription(thread, ""));
+                                  showNotice("Developer instruction change was not confirmed. " + outcome.error);
+                              }
+                          }
+                      });
+              }
+              if (!error.empty()) {
+                  showNotice(error);
+              }
+          }
+      });
+  };
+
+  const auto resumeThread = [&](const nodegraph::NodeRef& thread, nodegraph::Value::Object options) {
+      static_cast<void>(workerLogic.threadSubscription(thread, "resuming", options));
+      auto parameters = jsonObject(options);
+      parameters.erase("developerInstructions");
+      parameters.erase("instructionRequest");
+      parameters["threadId"] = thread->id().canonical;
+      parameters["excludeTurns"] = true;
+      dispatchRequest<codex::generated::client_requests::ThreadResume>(
+          sdk, std::move(parameters), workerLogic, thread, [&, thread, options](RequestOutcome outcome) {
+              const auto state = currentNodeState(thread);
+              if (!outcome.stale && state && exactStringFromValue(valueMember(*state, "subscriptionPhase")) == "resuming") {
+                  if (!outcome.ok || outcome.threadId != thread->id().canonical || state->status == nodegraph::NodeStatus::NotLoaded) {
+                      static_cast<void>(workerLogic.threadSubscription(thread, "paused", options));
+                      showNotice(outcome.ok ? "Resume did not confirm a loaded thread." : outcome.error);
+                  } else if (options.contains("developerInstructions")) {
+                      changeInstructions(thread, options);
+                  } else {
+                      static_cast<void>(workerLogic.threadSubscription(thread, ""));
+                  }
+              }
+          });
   };
 
   const auto conversationSnapshotPending =
@@ -2286,73 +2440,70 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
     if (command.kind == PromptCommandKind::CreateThread) {
       auto pending =
           std::make_shared<nodegraph::PromptCommand>(std::move(command));
+      auto parameters = jsonObject(pending->options);
+      if (parameters.contains("developerInstructions")) {
+          parameters["developerInstructions"] = InstructionPrefix + jsonString(parameters, "developerInstructions");
+      }
       dispatchRequestHandled<codex::generated::client_requests::ThreadStart>(
-          sdk, jsonObject(pending->options), workerLogic, pending->localPrompt,
-          [](const nodegraph::ProtocolRequestId &) {},
-          [&, pending](RequestOutcome outcome,
-                       nodegraph::DecodedMessage decoded) mutable {
-            if (!outcome.ok) {
-              const std::string error = outcome.error;
-              nodegraph::PromptTransition transition =
-                  workerLogic.completePromptResult(
-                      std::move(decoded), pending->localPrompt, false, error);
-              showNotice(error);
-              if (transition.command)
-                dispatchPrompt(std::move(*transition.command));
-              return;
-            }
-            std::string threadId = std::move(outcome.threadId);
-            if (threadId.empty()) {
-              constexpr std::string_view MissingThread =
-                  "Thread creation returned no thread identifier";
-              nodegraph::PromptTransition transition =
-                  workerLogic.completePromptResult(std::move(decoded),
-                                                   pending->localPrompt, false,
-                                                   std::string(MissingThread));
-              showNotice(std::string(MissingThread));
-              if (transition.command)
-                dispatchPrompt(std::move(*transition.command));
-              return;
-            }
-            const std::string requestedName = pending->requestedName;
-            const nodegraph::Value *ephemeralValue =
-                valueMember(pending->options, "ephemeral");
-            const bool ephemeral = ephemeralValue && ephemeralValue->asBool() &&
-                                   *ephemeralValue->asBool();
-            static_cast<void>(workerLogic.completeCreatedThread(
-                std::move(decoded), *pending, threadId));
-            if (pending->kind == PromptCommandKind::CreateThread ||
-                !pending->thread) {
-              failPromptAndContinue(
-                  pending->localPrompt,
-                  "Could not attach the prompt to the created thread");
-              return;
-            }
-            if (!ephemeral && !requestedName.empty()) {
-              dispatchRequest<codex::generated::client_requests::ThreadSetName>(
-                  sdk,
-                  nlohmann::json{{"threadId", threadId},
-                                 {"name", requestedName}},
-                  workerLogic, pending->thread,
-                  [&showNotice](RequestOutcome renameOutcome) {
-                    if (!renameOutcome.stale && !renameOutcome.ok)
-                      showNotice(renameOutcome.error);
-                  });
-            }
-            if (!pending->sectionId.empty()) {
-              dispatchRequest<
-                  codex::generated::client_requests::ThreadSectionMove>(
-                  sdk,
-                  {{"threadId", threadId}, {"sectionId", pending->sectionId}},
-                  workerLogic, pending->thread,
-                  [&showNotice](RequestOutcome outcome) {
-                    if (!outcome.stale && !outcome.ok)
-                      showNotice("Thread created, but section assignment "
-                                 "failed. Use Assign section to retry: " +
-                                 outcome.error);
-                  });
-            }
-            dispatchPrompt(std::move(*pending));
+          sdk,
+          std::move(parameters),
+          workerLogic,
+          pending->localPrompt,
+          [](const nodegraph::ProtocolRequestId&) {
+          },
+          [&, pending](RequestOutcome outcome, nodegraph::DecodedMessage decoded) mutable {
+              if (!outcome.ok) {
+                  const std::string error = outcome.error;
+                  nodegraph::PromptTransition transition =
+                      workerLogic.completePromptResult(std::move(decoded), pending->localPrompt, false, error);
+                  showNotice(error);
+                  if (transition.command)
+                      dispatchPrompt(std::move(*transition.command));
+                  return;
+              }
+              std::string threadId = std::move(outcome.threadId);
+              if (threadId.empty()) {
+                  constexpr std::string_view MissingThread = "Thread creation returned no thread identifier";
+                  nodegraph::PromptTransition transition =
+                      workerLogic.completePromptResult(std::move(decoded), pending->localPrompt, false, std::string(MissingThread));
+                  showNotice(std::string(MissingThread));
+                  if (transition.command)
+                      dispatchPrompt(std::move(*transition.command));
+                  return;
+              }
+              const std::string requestedName = pending->requestedName;
+              const nodegraph::Value* ephemeralValue = valueMember(pending->options, "ephemeral");
+              const bool ephemeral = ephemeralValue && ephemeralValue->asBool() && *ephemeralValue->asBool();
+              static_cast<void>(workerLogic.completeCreatedThread(std::move(decoded), *pending, threadId));
+              if (pending->kind == PromptCommandKind::CreateThread || !pending->thread) {
+                  failPromptAndContinue(pending->localPrompt, "Could not attach the prompt to the created thread");
+                  return;
+              }
+              if (!ephemeral && !requestedName.empty()) {
+                  dispatchRequest<codex::generated::client_requests::ThreadSetName>(
+                      sdk,
+                      nlohmann::json{{"threadId", threadId}, {"name", requestedName}},
+                      workerLogic,
+                      pending->thread,
+                      [&showNotice](RequestOutcome renameOutcome) {
+                          if (!renameOutcome.stale && !renameOutcome.ok)
+                              showNotice(renameOutcome.error);
+                      });
+              }
+              if (!pending->sectionId.empty()) {
+                  dispatchRequest<codex::generated::client_requests::ThreadSectionMove>(
+                      sdk,
+                      {{"threadId", threadId}, {"sectionId", pending->sectionId}},
+                      workerLogic,
+                      pending->thread,
+                      [&showNotice](RequestOutcome outcome) {
+                          if (!outcome.stale && !outcome.ok)
+                              showNotice("Thread created, but section assignment "
+                                         "failed. Use Assign section to retry: " +
+                                         outcome.error);
+                      });
+              }
+              dispatchPrompt(std::move(*pending));
           });
       return;
     }
@@ -2788,6 +2939,16 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
   const auto dispatchNodeAction = [&](nodegraph::NodeAction action) {
     using enum nodegraph::NodeActionKind;
     switch (action.kind) {
+        case ReadDeveloperInstructions:
+            if (sdk.isController() && sdk.providerReady() && currentNodeState(action.target)) {
+                readInstructions(action.target, action.correlation, [&, thread = action.target](const nlohmann::json& history) {
+                    workerLogic.instructionHistory(thread, decodedObject(history));
+                });
+            } else {
+                workerLogic.instructionHistory(
+                    action.target, decodedObject({{"token", action.correlation}, {"error", "Thread or controller unavailable."}}));
+            }
+            break;
         case Resume:
         case Unsubscribe:
         case ChangeDeveloperInstructions: {
@@ -2797,8 +2958,7 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
             }
             const auto state = currentNodeState(action.target);
             const std::string phase = state ? exactStringFromValue(valueMember(*state, "subscriptionPhase")) : std::string{};
-            const bool cancelling = action.kind == Unsubscribe && (phase == "waiting" || phase == "unsubscribing");
-            if (reason.empty() && !cancelling && (!phase.empty() && phase != "paused")) {
+            if (reason.empty() && !phase.empty() && phase != "paused") {
                 reason = "Wait for the pending subscription operation.";
             }
             if (reason.empty() && action.kind == Resume && state->status != nodegraph::NodeStatus::NotLoaded &&
@@ -2807,38 +2967,28 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
             }
             if (!reason.empty()) {
                 rejectNodeAction(action, reason);
-            } else if (cancelling) {
-                static_cast<void>(workerLogic.threadSubscription(action.target, phase == "waiting" ? "paused" : phase));
+            } else if (action.kind == Unsubscribe && (!phase.empty() || state->status == nodegraph::NodeStatus::NotLoaded)) {
+                rejectNodeAction(action, "The thread is already unsubscribed or unloaded.");
             } else if (action.kind == Resume) {
                 resumeThread(action.target, std::move(action.payload));
+            } else if (action.kind == ChangeDeveloperInstructions) {
+                if (state->status == nodegraph::NodeStatus::NotLoaded || !phase.empty()) {
+                    rejectNodeAction(action, "Resume this thread before editing instructions.");
+                } else if (action.payload.contains("developerInstructions")) {
+                    changeInstructions(action.target, std::move(action.payload));
+                }
             } else {
                 const auto thread = action.target;
-                static_cast<void>(workerLogic.threadSubscription(
-                    thread,
-                    "unsubscribing",
-                    action.kind == ChangeDeveloperInstructions ? std::optional(std::move(action.payload)) : std::nullopt));
+                static_cast<void>(workerLogic.threadSubscription(thread, "unsubscribing"));
                 const auto unsubscribe = [&, thread] {
                     dispatchRequest<codex::generated::client_requests::ThreadUnsubscribe>(
                         sdk, {{"threadId", thread->id().canonical}}, workerLogic, thread, [&, thread](RequestOutcome outcome) {
                             const auto current = currentNodeState(thread);
                             if (!outcome.stale && current &&
                                 exactStringFromValue(valueMember(*current, "subscriptionPhase")) == "unsubscribing") {
-                                const auto* options = valueMember(*current, "resumeOptions");
+                                static_cast<void>(workerLogic.threadSubscription(thread, outcome.ok ? "paused" : ""));
                                 if (!outcome.ok) {
-                                    static_cast<void>(workerLogic.threadSubscription(
-                                        thread, "", options && options->asObject() ? std::optional(*options->asObject()) : std::nullopt));
                                     showNotice(outcome.error);
-                                } else {
-                                    static_cast<void>(workerLogic.threadSubscription(
-                                        thread,
-                                        options ? "waiting" : "paused",
-                                        options && options->asObject() ? std::optional(*options->asObject()) : std::nullopt));
-                                    resumeAfterClose(thread->id().canonical);
-                                    if (options && current->status != nodegraph::NodeStatus::NotLoaded) {
-                                        showNotice(
-                                            "Waiting for app-server to unload the thread. Unsubscribe cancels the pending resume; other "
-                                            "subscribers can delay unloading.");
-                                    }
                                 }
                             }
                         });
@@ -2861,9 +3011,7 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                             if (outcome.ok && saved) {
                                 unsubscribe();
                             } else {
-                                const auto* options = valueMember(*current, "resumeOptions");
-                                static_cast<void>(workerLogic.threadSubscription(
-                                    thread, "", options && options->asObject() ? std::optional(*options->asObject()) : std::nullopt));
+                                static_cast<void>(workerLogic.threadSubscription(thread, ""));
                                 showNotice("Thread was not unsubscribed: its saved rollout could not be confirmed. " + outcome.error);
                             }
                         }
@@ -3115,6 +3263,11 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
       if (action.kind == Rename) {
           dispatchRequest<codex::generated::client_requests::ThreadSetName>(sdk, std::move(parameters), workerLogic, target, completed);
       } else if (action.kind == Fork) {
+          const auto body = jsonString(parameters, "developerInstructions");
+          parameters.erase("developerInstructions");
+          if (ephemeralFork && !body.empty()) {
+              parameters["developerInstructions"] = InstructionPrefix + body;
+          }
           dispatchRequestHandled<codex::generated::client_requests::ThreadFork>(
               sdk,
               std::move(parameters),
@@ -3122,7 +3275,7 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
               target,
               [](const nodegraph::ProtocolRequestId&) {
               },
-              [&, requestedForkName, ephemeralFork, threadGroups, groups = threadGroups(target), completed](
+              [&, body, requestedForkName, ephemeralFork, threadGroups, groups = threadGroups(target), completed](
                   RequestOutcome outcome, nodegraph::DecodedMessage decoded) {
                   const std::string forkId = std::move(outcome.threadId);
                   if (!outcome.ok || forkId.empty()) {
@@ -3131,6 +3284,9 @@ sdk.on##OperationName([&](codex::generated::server_notifications::OperationName:
                   } else {
                       static_cast<void>(workerLogic.completeFork(std::move(decoded), forkId, requestedForkName));
                       if (const auto fork = currentNode({nodegraph::NodeKind::Thread, forkId})) {
+                          if (!ephemeralFork && !body.empty()) {
+                              changeInstructions(fork, decodedObject({{"developerInstructions", body}}), true);
+                          }
                           const auto inherited = threadGroups(fork);
                           if (groups[0] != inherited[0]) {
                               dispatchRequest<codex::generated::client_requests::ThreadMetadataUpdate>(

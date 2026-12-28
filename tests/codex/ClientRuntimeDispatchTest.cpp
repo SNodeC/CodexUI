@@ -53,6 +53,12 @@ namespace codexui::codex {
         using namespace std::chrono_literals;
         using namespace nodegraph;
 
+        nlohmann::json subscriptionFixtures() {
+            std::ifstream input(std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/thread-subscriptions.json");
+
+            return nlohmann::json::parse(input);
+        }
+
         int failures = 0;
 
         Value::Object userInputSubmission(std::string questionId, std::string answer) {
@@ -1091,7 +1097,8 @@ namespace codexui::codex {
             expect(request && request->value("method", std::string{}) == "thread/start" &&
                        request->at("params").value("cwd", std::string{}) == "/tmp/wire-create" &&
                        request->at("params").value("baseInstructions", std::string{}) == "Ephemeral base instructions" &&
-                       request->at("params").value("developerInstructions", std::string{}) == "Ephemeral developer instructions" &&
+                       request->at("params").value("developerInstructions", std::string{}) ==
+                           subscriptionFixtures().at("prefix").get<std::string>() + "Ephemeral developer instructions" &&
                        request->at("params").value("ephemeral", false) && request->at("params").value("projectId", "") == "wire-project" &&
                        !request->at("params").contains("historyMode"),
                    "Create Thread keeps ephemeral instructions and leaves app-server's "
@@ -1356,13 +1363,169 @@ namespace codexui::codex {
             runtime.drainNotifications();
         }
 
-        void subscriptionsPreserveHistoryAndWaitForClosure(UnixBridge& bridge, RunningRuntime& runtime) {
-            std::ifstream input(std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/thread-subscriptions.json");
-            auto fixtures = nlohmann::json::parse(input);
+        void initialDeveloperInstructions(UnixBridge& bridge, RunningRuntime& runtime) {
+            const std::string body = "  Initial text\n";
+            const std::string id = "initial-instruction-thread";
+            RuntimeAction create{RuntimeActionKind::CreateThread};
+            create.correlation = "initial-instructions";
+            create.promptText = "First turn";
+            create.payload = {{"threadStart", Value(Value::Object{{"cwd", Value("/tmp")}, {"developerInstructions", Value(body)}})},
+                              {"turnStart", Value(Value::Object{})}};
+            expect(sendAction(runtime.channels(), std::move(create)), "persistent creation admitted");
+            const auto start = bridge.receiveAppServer();
+            expect(start && start->value("method", "") == "thread/start" &&
+                       start->at("params").at("developerInstructions") == subscriptionFixtures().at("prefix").get<std::string>() + body,
+                   "the first prompt uses a complete developer message");
+            if (start) {
+                expect(bridge.reply(*start, {{"thread", {{"id", id}, {"status", "idle"}, {"turns", nlohmann::json::array()}}}}),
+                       "persistent thread created");
+            }
+
+            const auto prompt = bridge.receiveAppServer();
+            expect(prompt && prompt->value("method", "") == "turn/start", "no attachment write before the first turn");
+            nlohmann::json turn{{"id", "first"}, {"status", "inProgress"}, {"items", nlohmann::json::array()}};
+            if (prompt) {
+                expect(bridge.reply(*prompt, {{"turn", turn}}), "first prompt accepted");
+            }
+            expect(!bridge.receiveAppServer(50ms), "turn acceptance alone does not materialize a rollout");
+            turn["status"] = "completed";
+            expect(bridge.appServerNotification("turn/completed", {{"threadId", id}, {"turn", turn}}), "first turn completed");
+            const auto add = bridge.receiveAppServer();
+            expect(add && add->value("method", "") == "thread/attachment/add" &&
+                       add->at("params") == nlohmann::json{{"threadId", id},
+                                                           {"attachmentType", "codexui.developerInstructions"},
+                                                           {"identityKey", "1"},
+                                                           {"payload", body}},
+                   "first completed turn saves the raw body once");
+            if (add) {
+                expect(bridge.reply(*add, {{"attachment", add->at("params")}, {"outcome", "created"}}), "save acknowledged");
+            }
+            replyAccountUsage(bridge);
+            expect(!bridge.receiveAppServer(50ms), "no second injection or history write");
+            runtime.drainNotifications();
+        }
+
+        void instructionEdits(UnixBridge& bridge, RunningRuntime& runtime) {
+            const auto fixture = subscriptionFixtures();
+            const std::string type = "codexui.developerInstructions";
+            const std::string prefix = fixture.at("prefix");
+            unsigned serial = 0;
+            for (const auto& test : fixture.at("edits")) {
+                const auto body = test.at("edit").get<std::string>();
+                const auto failure = test.value("failure", "");
+                const bool resume = test.value("resume", false);
+                const std::string id = "instruction-" + std::to_string(++serial);
+                auto write = runtime.graph().write();
+                NodeState state;
+                state.status = resume ? NodeStatus::NotLoaded : NodeStatus::Completed;
+                state.fields = {{"path", Value("/saved/" + id)}, {"cwd", Value("/tmp")}, {"hydrationState", Value("ready")}};
+                const auto thread = write.upsert({NodeKind::Thread, id}, std::move(state));
+                static_cast<void>(write.finish());
+
+                nlohmann::json data = {{{"attachmentType", type}, {"identityKey", "10"}, {"id", "active"}, {"payload", "old"}},
+                                       {{"attachmentType", type}, {"identityKey", "9"}, {"id", "older"}, {"payload", "older"}}};
+                const auto list = [&](std::string cursor) {
+                    const auto request = bridge.receiveAppServer();
+                    expect(request && request->value("method", "") == "thread/attachment/list" &&
+                               request->at("params") == nlohmann::json{{"threadId", id}, {"limit", 100}},
+                           "read the targeted history");
+                    if (request) {
+                        expect(bridge.reply(
+                                   *request,
+                                   {{"data", data}, {"nextCursor", cursor.empty() ? nlohmann::json(nullptr) : nlohmann::json(cursor)}}),
+                               "history is delivered");
+                    }
+                };
+                const auto idle = [&] {
+                    auto read = runtime.graph().tryRead();
+
+                    return read && !valueMember(*read->state(thread), "subscriptionPhase");
+                };
+
+                const auto apply = [&](const std::string& token, bool retry) {
+                    NodeAction open{thread, NodeActionKind::ReadDeveloperInstructions};
+                    open.correlation = token;
+                    expect(sendAction(runtime.channels(), std::move(open)), "open editor");
+                    list("");
+                    expect(waitUntil([&] {
+                               auto read = runtime.graph().tryRead();
+                               const auto* history = read ? valueMember(*read->state(thread), "instructionHistory") : nullptr;
+
+                               return history && history->asObject() &&
+                                      exactStringFromValue(valueMember(*history->asObject(), "token")) == token &&
+                                      exactStringFromValue(valueMember(*history->asObject(), retry ? "unsaved" : "text")) ==
+                                          (retry ? body : "old");
+                           }),
+                           "editor receives latest numeric revision or the unsaved body");
+
+                    NodeAction edit{thread, resume ? NodeActionKind::Resume : NodeActionKind::ChangeDeveloperInstructions};
+                    edit.payload = {{"developerInstructions", Value(body)}, {"instructionRequest", Value(token)}};
+                    expect(sendAction(runtime.channels(), std::move(edit)), "edit admitted");
+                    if (resume) {
+                        const auto request = bridge.receiveAppServer();
+                        expect(request && request->value("method", "") == "thread/resume" &&
+                                   request->at("params") == nlohmann::json{{"threadId", id}, {"excludeTurns", true}},
+                               "resume has no developer overrides");
+                        if (request) {
+                            expect(bridge.reply(*request, {{"thread", {{"id", id}, {"status", {{"type", "idle"}}}}}}), "resume confirmed");
+                        }
+                    }
+
+                    if (failure == "stale") {
+                        data.front()["id"] = "newer";
+                    } else if (failure == "active") {
+                        expect(bridge.appServerNotification("thread/status/changed", {{"threadId", id}, {"status", {{"type", "active"}}}}),
+                               "a turn starts while the revision is checked");
+                    } else if (failure == "malformed") {
+                        data.front()["identityKey"] = "01";
+                    } else if (failure == "full") {
+                        while (data.size() < 100) {
+                            data.push_back({{"attachmentType", "unrelated"}});
+                        }
+                    }
+                    list(failure == "page" ? "more" : "");
+                };
+
+                apply("open", false);
+                if (body != "old" && (failure.empty() || failure == "save" || failure == "inject")) {
+                    const auto request = bridge.receiveAppServer();
+                    const nlohmann::json content{{"type", "input_text"}, {"text", prefix + body}};
+                    const nlohmann::json message{{"type", "message"}, {"role", "developer"}, {"content", {content}}};
+                    expect(request && request->value("method", "") == "thread/inject_items" &&
+                               request->at("params") == nlohmann::json{{"threadId", id}, {"items", {message}}},
+                           "one complete developer message");
+                    if (request && failure == "inject") {
+                        expect(bridge.replyError(*request, -32000, "injection rejected"), "injection error delivered");
+                    } else if (request) {
+                        expect(bridge.reply(*request, nlohmann::json::object()), "injection confirmed");
+                        if (failure == "save") {
+                            const auto add = bridge.receiveAppServer();
+                            expect(add && add->value("method", "") == "thread/attachment/add" &&
+                                       bridge.replyError(*add, -32000, "save rejected"),
+                                   "save error delivered");
+                            expect(waitUntil(idle), "failed save retires");
+                            apply("retry", true);
+                        }
+                        const auto add = bridge.receiveAppServer();
+                        const nlohmann::json params{{"threadId", id}, {"attachmentType", type}, {"identityKey", "11"}, {"payload", body}};
+                        expect(add && add->value("method", "") == "thread/attachment/add" && add->at("params") == params,
+                               "only the raw text is persisted at a fresh identity");
+                        if (add) {
+                            expect(bridge.reply(*add, {{"attachment", params}, {"outcome", "created"}}), "save confirmed");
+                        }
+                    }
+                }
+                expect(waitUntil(idle) && !bridge.receiveAppServer(50ms), "no duplicate edit, unsubscribe or unintended save");
+                runtime.drainNotifications();
+            }
+        }
+
+        void explicitSubscriptionsPreserveHistory(UnixBridge& bridge, RunningRuntime& runtime) {
+            auto fixtures = subscriptionFixtures();
             fixtures.at("cases").push_back({{"name", "unloaded status after acknowledgement"},
-                                             {"status", "unsubscribed"},
-                                             {"unloadViaStatus", true},
-                                             {"options", {{"developerInstructions", "Revised instructions"}}}});
+                                            {"status", "unsubscribed"},
+                                            {"unloadViaStatus", true},
+                                            {"options", nlohmann::json::object()}});
             unsigned serial = 0;
             for (const auto& scenario : fixtures.at("cases")) {
                 const std::string id = "subscription-fixture-" + std::to_string(++serial);
@@ -1382,9 +1545,8 @@ namespace codexui::codex {
                     auto read = runtime.graph().tryRead();
                     return read ? exactStringFromValue(valueMember(*read->state(thread), "subscriptionPhase")) : std::string("busy");
                 };
-                NodeAction change{thread, NodeActionKind::ChangeDeveloperInstructions};
-                change.payload = objectFromJson(scenario.at("options"));
-                expect(sendAction(runtime.channels(), std::move(change)), "instruction change enters the worker");
+                expect(sendAction(runtime.channels(), NodeAction{thread, NodeActionKind::Unsubscribe}),
+                       "plain unsubscribe enters the worker");
                 const auto metadata = bridge.receiveAppServer();
                 expect(metadata && metadata->value("method", "") == "fs/getMetadata" &&
                            metadata->at("params").value("path", "") == "/saved/" + id,
@@ -1396,18 +1558,18 @@ namespace codexui::codex {
                 const auto unsubscribe = bridge.receiveAppServer(materialized ? 5s : 100ms);
                 expect(!materialized || (unsubscribe && unsubscribe->value("method", "") == "thread/unsubscribe" &&
                                          unsubscribe->at("params").value("threadId", "") == id),
-                       "combined change starts with one targeted unsubscribe");
+                       "plain unsubscribe targets the captured thread");
                 if (scenario.value("closeBeforeAck", false)) {
                     expect(bridge.appServerNotification("thread/closed", {{"threadId", id}}), "closure can precede acknowledgement");
                 }
-                if (scenario.value("cancelBeforeAck", false)) {
+                if (scenario.value("duplicateBeforeAck", false)) {
                     expect(sendAction(runtime.channels(), NodeAction{thread, NodeActionKind::Unsubscribe}),
-                           "unsubscribe cancels before acknowledgement");
+                           "duplicate unsubscribe before acknowledgement");
                     expect(waitUntil([&] {
                                auto read = runtime.graph().tryRead();
                                return read && !valueMember(*read->state(thread), "resumeOptions");
                            }),
-                           "cancellation removes the unsent resume options");
+                           "plain unsubscribe has no pending resume");
                 }
                 if (unsubscribe) {
                     if (scenario.value("failure", "") == "unsubscribe") {
@@ -1416,17 +1578,13 @@ namespace codexui::codex {
                         expect(bridge.reply(*unsubscribe, {{"status", scenario.at("status")}}), "unsubscribe acknowledgement is delivered");
                     }
                 }
-                if (scenario.value("cancelAfterAck", false)) {
-                    expect(waitUntil([&] {
-                               return phase() == "waiting";
-                           }),
-                           "combined operation waits for server closure");
-                    expect(sendAction(runtime.channels(), NodeAction{thread, NodeActionKind::Unsubscribe}),
-                           "unsubscribe cancels after acknowledgement");
+                if (scenario.value("duplicateAfterAck", false)) {
                     expect(waitUntil([&] {
                                return phase() == "paused";
                            }),
-                           "cancellation retains the unsubscribed thread");
+                           "unsubscribe acknowledgement keeps the thread paused");
+                    expect(sendAction(runtime.channels(), NodeAction{thread, NodeActionKind::Unsubscribe}),
+                           "duplicate unsubscribe after acknowledgement");
                 }
                 if (materialized && !scenario.value("closeBeforeAck", false) && scenario.value("status", "") != "notLoaded" &&
                     scenario.value("failure", "") != "unsubscribe") {
@@ -1439,9 +1597,19 @@ namespace codexui::codex {
                         expect(bridge.appServerNotification("thread/closed", {{"threadId", id}}), "server confirms actual unloading");
                     }
                 }
-                const bool shouldResume = materialized && !scenario.value("cancelBeforeAck", false) &&
-                                          !scenario.value("cancelAfterAck", false) && scenario.value("failure", "") != "unsubscribe";
+                const bool shouldResume = materialized && !scenario.value("duplicateBeforeAck", false) &&
+                                          !scenario.value("duplicateAfterAck", false) && scenario.value("failure", "") != "unsubscribe";
                 if (shouldResume) {
+                    expect(waitUntil([&] {
+                               auto read = runtime.graph().tryRead();
+
+                               return read && read->state(thread)->status == NodeStatus::NotLoaded;
+                           }),
+                           "app-server confirms the thread is unloaded");
+                    expect(!bridge.receiveAppServer(40ms), "closure alone never resumes the thread");
+                    NodeAction action{thread, NodeActionKind::Resume};
+                    action.payload = objectFromJson(scenario.at("options"));
+                    expect(sendAction(runtime.channels(), std::move(action)), "explicit resume admitted");
                     const auto resume = bridge.receiveAppServer();
                     auto parameters = scenario.at("options");
                     parameters["threadId"] = id;
@@ -1471,7 +1639,7 @@ namespace codexui::codex {
                            }),
                            "resume retires its pending phase without inventing success on failure");
                 } else {
-                    expect(!bridge.receiveAppServer(40ms), "cancelled or failed operations never send resume");
+                    expect(!bridge.receiveAppServer(40ms), "plain or failed unsubscribe never sends resume");
                 }
                 expect(materialized || !unsubscribe, "unmaterialized threads remain subscribed and loaded");
                 {
@@ -1609,7 +1777,9 @@ namespace codexui::codex {
                     std::vector<nlohmann::json> assignments;
                     std::unordered_map<std::string, int> methods;
                     std::optional<nlohmann::json> history;
-                    const int expectedCount = 1 + !ephemeral + (projectId != originalProject) + (sectionId != originalSection);
+                    const bool overrideInstructions = fixture.at("options").get<bool>() && !ephemeral;
+                    const int expectedCount =
+                        1 + (overrideInstructions ? 3 : 0) + !ephemeral + (projectId != originalProject) + (sectionId != originalSection);
                     for (int index = 0; index < expectedCount; ++index) {
                         const auto pending = bridge.receiveAppServer();
                         expect(static_cast<bool>(pending), name + ": completion request delivered");
@@ -1619,6 +1789,14 @@ namespace codexui::codex {
                             expect(pending->at("params").value("threadId", "") == forkId, name + ": completion targets the fork");
                             if (method == "thread/metadata/update" || method == "thread/section/move") {
                                 assignments.push_back(*pending);
+                            } else if (method == "thread/attachment/list") {
+                                expect(bridge.reply(*pending, {{"data", nlohmann::json::array()}, {"nextCursor", nullptr}}),
+                                       "fork history delivered");
+                            } else if (method == "thread/inject_items") {
+                                expect(bridge.reply(*pending, nlohmann::json::object()), "fork override acknowledged");
+                            } else if (method == "thread/attachment/add") {
+                                expect(pending->at("params").at("payload") == "Fork developer", "fork retains exact override");
+                                expect(bridge.reply(*pending, {{"attachment", pending->at("params")}}), "fork revision saved");
                             } else if (method == "thread/turns/list") {
                                 history = *pending;
                             } else {
@@ -1631,6 +1809,9 @@ namespace codexui::codex {
                            name + ": project assignment only on mismatch");
                     expect(methods["thread/section/move"] == (sectionId != originalSection),
                            name + ": section assignment only on mismatch");
+                    expect(methods["thread/inject_items"] == overrideInstructions &&
+                               methods["thread/attachment/add"] == overrideInstructions,
+                           name + ": only explicit persistent overrides update fork history");
                     expect(methods["thread/name/set"] == !ephemeral, name + ": ephemeral fork avoids rename");
                     const auto forkNode = findNode(runtime.graph(), {NodeKind::Thread, forkId});
                     ui::NodeGraphUiAdapter adapter(runtime.graph());
@@ -1843,7 +2024,8 @@ namespace codexui::codex {
                        request->at("params").value("threadId", std::string{}) == "runtime-thread" &&
                        request->at("params").value("cwd", std::string{}) == "/fork-workspace" &&
                        request->at("params").value("baseInstructions", std::string{}) == "Fork base" &&
-                       request->at("params").value("developerInstructions", std::string{}) == "Fork developer" &&
+                       request->at("params").value("developerInstructions", std::string{}) ==
+                           subscriptionFixtures().at("prefix").get<std::string>() + "Fork developer" &&
                        request->at("params").value("ephemeral", false) && request->at("params").value("excludeTurns", false) &&
                        !request->at("params").contains("requestedName") && !request->at("params").contains("name"),
                    "successful fork sends adjustable options but keeps its chosen name "
@@ -3587,7 +3769,9 @@ int main(int argc, char** argv) {
         codexui::codex::cachedSettingsRefreshDoesNotReloadHistory(bridge, runtime);
         codexui::codex::workspaceChangesUseAcknowledgedThreadContext(bridge, runtime);
         codexui::codex::filesystemRequestsRetainResultsUntilCollected(bridge, runtime);
-        codexui::codex::subscriptionsPreserveHistoryAndWaitForClosure(bridge, runtime);
+        codexui::codex::explicitSubscriptionsPreserveHistory(bridge, runtime);
+        codexui::codex::initialDeveloperInstructions(bridge, runtime);
+        codexui::codex::instructionEdits(bridge, runtime);
         codexui::codex::directNodeActionsUseOneCorrelatedRequest(bridge, runtime);
         codexui::codex::remainingUiCommandFamiliesUseExactWirePaths(bridge, runtime);
         codexui::codex::itemHistoryHydrationHasAnExactConcurrencyCeiling(bridge, runtime);

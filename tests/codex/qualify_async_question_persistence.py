@@ -24,6 +24,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.respond(body)
+
+    def respond(self, body):
         if b"Wait for steering fixture" in body:
             self.server.steering_started.set()
             assert self.server.steering_release.wait(10)

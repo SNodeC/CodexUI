@@ -76,6 +76,7 @@ enum class NodeActionKind : std::uint8_t {
     PromptMaterialized,
     UiDetached,
     InspectThread, // Target is the exact completed turn being acknowledged.
+    ReadDeveloperInstructions,
 };
 
 // Only newly authored data crosses from Qt. Existing protocol-derived state is

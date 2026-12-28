@@ -42,7 +42,7 @@ for (const scenario of fixture.cases) {
         const source = session.model.thread("source");
         const turn = source.turns.get("retained");
         try {
-            session.resumeThread("source", scenario.options, undefined, true); await settle();
+            session.unsubscribeThread("source"); await settle();
             const unsubscribe = requests(socket, "thread/unsubscribe").at(-1);
             assert.equal(!!unsubscribe, scenario.failure !== "persistence");
             assert.equal(requests(socket, "thread/resume").length, resumes);
@@ -50,7 +50,7 @@ for (const scenario of fixture.cases) {
                 closeThread(socket);
                 assert.equal(requests(socket, "thread/resume").length, resumes, "wait for unsubscribe acknowledgement too");
             }
-            if (scenario.cancelBeforeAck) {
+            if (scenario.duplicateBeforeAck) {
                 session.unsubscribeThread("source");
             }
             if (scenario.failure === "persistence") {
@@ -61,7 +61,7 @@ for (const scenario of fixture.cases) {
                 respond(socket, unsubscribe, {status: scenario.status});
             }
             await settle();
-            if (scenario.cancelAfterAck) {
+            if (scenario.duplicateAfterAck) {
                 session.unsubscribeThread("source");
             }
             if (!scenario.closeBeforeAck && scenario.status !== "notLoaded" && scenario.failure !== "unsubscribe" && scenario.failure !== "persistence") {
@@ -69,7 +69,11 @@ for (const scenario of fixture.cases) {
                 closeThread(socket);
                 await settle();
             }
-            const shouldResume = !scenario.cancelBeforeAck && !scenario.cancelAfterAck && scenario.failure !== "unsubscribe" && scenario.failure !== "persistence";
+            const shouldResume = !scenario.duplicateBeforeAck && !scenario.duplicateAfterAck && scenario.failure !== "unsubscribe" && scenario.failure !== "persistence";
+            assert.equal(requests(socket, "thread/resume").length, resumes, "unsubscribe never initiates a resume");
+            if (shouldResume) {
+                session.resumeThread("source", scenario.options);
+            }
             assert.equal(requests(socket, "thread/resume").length, resumes + Number(shouldResume));
             if (shouldResume) {
                 const resume = requests(socket, "thread/resume").at(-1);
@@ -85,7 +89,7 @@ for (const scenario of fixture.cases) {
             assert.equal(session.model.thread("source"), source);
             assert.equal(source.turns.get("retained"), turn);
             assert.equal(session.getSnapshot().selectedThreadId, "source");
-            assert.equal(requests(socket, "thread/unsubscribe").length, scenario.failure === "persistence" ? 0 : 1, "cancellation does not repeat the mutation");
+            assert.equal(requests(socket, "thread/unsubscribe").length, scenario.failure === "persistence" ? 0 : 1, "unsubscribe is never repeated");
             if (scenario.failure) {
                 assert.match(session.getSnapshot().notice, /rejected|not materialized/u);
                 assert.deepEqual(session.resumeOptions("source"), scenario.options, "failed replacement text remains available for retry");
@@ -98,13 +102,13 @@ for (const retirement of ["control", "deleted", "disconnect"]) {
     test(`persistence check cannot unsubscribe after ${retirement}`, async () => {
         const {session, socket} = await setup(true, true);
         try {
-            session.resumeThread("source", {developerInstructions: "Retired replacement"}, undefined, true);
+            session.unsubscribeThread("source");
             const metadata = requests(socket, "fs/getMetadata").at(-1);
             assert.equal(metadata.payload.params.path, "/saved/source");
             if (retirement === "control") {
                 socket.receive({kind: "bridge.controller", connectionId: "another-client", role: "observer"});
                 socket.receive({kind: "bridge.controller", connectionId: "subscription-test", role: "controller"});
-                session.resumeThread("source", {}, undefined, true);
+                session.unsubscribeThread("source");
                 assert.equal(requests(socket, "fs/getMetadata").length, 1, "the existing operation owns its request until retirement");
             } else if (retirement === "deleted") {
                 socket.receive(appserver({method: "thread/deleted", params: {threadId: "source"}}));
@@ -139,11 +143,11 @@ test("plain unsubscribe retains history and explicit resume restores subscriptio
 });
 
 for (const retirement of ["control", "deleted", "disconnect"]) {
-    test(`waiting resume is retired on ${retirement}`, async () => {
+    test(`pending edit is retired on ${retirement}`, async () => {
         const {session, socket, resumes} = await setup();
         try {
             session.resumeThread("source", {developerInstructions: "Never send after retirement"}, undefined, true); await settle();
-            respond(socket, requests(socket, "thread/unsubscribe").at(-1), {status: "unsubscribed"}); await settle();
+            const pending = requests(socket, "thread/attachment/list").at(-1);
             session.resumeThread("other");
             const other = requests(socket, "thread/resume").at(-1);
             assert.equal(other.payload.params.threadId, "other", "independent threads remain usable while waiting");
@@ -155,7 +159,9 @@ for (const retirement of ["control", "deleted", "disconnect"]) {
             } else {
                 session.disconnect();
             }
-            closeThread(socket); await settle();
+            respond(socket, pending, {data: [], nextCursor: null});
+            await settle();
+            assert.equal(requests(socket, "thread/inject_items").length, 0);
             assert.equal(requests(socket, "thread/resume").length, resumes + 1);
         } finally { session.dispose(); }
     });
@@ -177,7 +183,8 @@ test("resume options are rejected for a loaded, active, temporary, unpersisted, 
             assert.equal(requests(socket, "thread/unsubscribe").length, 0);
         }
         source.raw = saved;
-        session.resumeThread("source", {}, "obsolete-presentation", true);
+        session.resumeThread("source", {developerInstructions: "Rejected"}, "obsolete-presentation", true);
+        assert.equal(requests(socket, "thread/attachment/list").length, 0);
         assert.equal(requests(socket, "thread/unsubscribe").length, 0);
     } finally { session.dispose(); }
 });
@@ -209,4 +216,126 @@ test("an unloaded persisted thread can resume by ID without a rollout path", asy
         assert.equal(request.payload.params.threadId, "other");
         assert.deepEqual(request.payload.params, {threadId: "other", excludeTurns: true});
     } finally { session.dispose(); }
+});
+
+const attachmentType = "codexui.developerInstructions";
+for (const {edit, resume, failure} of fixture.edits) {
+    test("complete instruction change " + JSON.stringify({edit, resume, failure}), async () => {
+        const {session, socket, resumes} = await setup();
+        const threadId = resume ? "other" : "source";
+        const data = [
+            {id: "current", attachmentType, identityKey: "10", payload: "old"},
+            {id: "ignored", attachmentType: "other", identityKey: "22", payload: "not instructions"},
+            {id: "older", attachmentType, identityKey: "9", payload: "earlier"},
+        ];
+        const list = async (nextCursor = null) => {
+            const request = requests(socket, "thread/attachment/list").at(-1);
+            assert.deepEqual(request.payload.params, {threadId, limit: 100});
+            respond(socket, request, {data, nextCursor});
+            await settle();
+        };
+        try {
+            const opened = session.instructionHistory(threadId);
+            await list();
+            const previous = await opened;
+            assert.equal(previous.text, "old");
+            assert.equal(previous.key, "11");
+            session.resumeThread(threadId, {developerInstructions: edit}, undefined, !resume, previous.id);
+            if (resume) {
+                const request = requests(socket, "thread/resume").at(-1);
+                assert.deepEqual(request.payload.params, {threadId, excludeTurns: true});
+                assert.equal(requests(socket, "thread/inject_items").length, 0);
+                respond(socket, request, {thread: {id: threadId, status: {type: "idle"}}});
+                await settle();
+            }
+            assert.equal(requests(socket, "thread/resume").length, resumes + Number(Boolean(resume)));
+            assert.equal(requests(socket, "thread/unsubscribe").length, 0);
+            assert.equal(requests(socket, "thread/attachment/list").length, 2);
+            if (failure === "stale") {
+                data[0].id = "stale";
+            } else if (failure === "active") {
+                socket.receive(appserver({method: "thread/status/changed", params: {threadId, status: {type: "active"}}}));
+            } else if (failure === "malformed") {
+                data[0].identityKey = "01";
+            } else if (failure === "full") {
+                while (data.length < 100) {
+                    data.push({attachmentType: "other"});
+                }
+            }
+            await list(failure === "page" ? "more" : null);
+
+            const inject = requests(socket, "thread/inject_items");
+            const changed = edit !== "old" && !["stale", "full", "page", "active", "malformed"].includes(failure);
+            assert.equal(inject.length, Number(changed));
+            if (changed) {
+                assert.deepEqual(inject[0].payload.params, {threadId, items: [{type: "message", role: "developer",
+                    content: [{type: "input_text", text: fixture.prefix + edit}]}]});
+                if (failure === "inject") {
+                    reject(socket, inject[0], "injection rejected");
+                } else {
+                    respond(socket, inject[0], {});
+                }
+                await settle();
+            }
+
+            const saves = () => requests(socket, "thread/attachment/add");
+            assert.equal(saves().length, Number(changed && failure !== "inject"));
+            if (saves().length) {
+                const params = {threadId, attachmentType, identityKey: "11", payload: edit};
+                assert.deepEqual(saves()[0].payload.params, params);
+                if (failure === "save") {
+                    respond(socket, saves()[0], {outcome: "existing", attachment: {...params, payload: "different"}});
+                    await settle();
+                    assert.match(session.getSnapshot().notice, /not confirmed/u);
+                    const reload = session.instructionHistory(threadId);
+                    await list();
+                    assert.equal((await reload).unsaved, edit);
+                    session.resumeThread(threadId, {developerInstructions: edit}, undefined, true, previous.id);
+                    await list();
+                    assert.equal(saves().length, 2);
+                    assert.equal(requests(socket, "thread/inject_items").length, 1, "only retry the failed save");
+                }
+                const attachment = {...params, id: "latest"};
+                respond(socket, saves().at(-1), {outcome: "created", attachment});
+                await settle();
+                data.push(attachment);
+                const reopened = session.instructionHistory(threadId);
+                await list();
+                assert.equal((await reopened).text, edit);
+            }
+            assert.equal(session.threadSubscriptionPhase(threadId), "");
+            assert.equal(session.getSnapshot().selectedThreadId, "source");
+            assert.ok(session.model.thread("source").turns.get("retained"));
+        } finally {
+            session.dispose();
+        }
+    });
+}
+
+test("initial developer history is recorded exactly once after the first completed turn", async () => {
+    const {session, socket} = await setup();
+    try {
+        const body = "  Initial text\n";
+        session.beginNewThread({workspace: "/tmp", name: "", baseInstructions: "", developerInstructions: body, ephemeral: false});
+        const submitted = session.submitPrompt("first");
+        const request = requests(socket, "thread/start").at(-1);
+        assert.equal(request.payload.params.developerInstructions, fixture.prefix + body);
+        respond(socket, request, {thread: {id: "created", cwd: "/tmp", status: {type: "idle"}}});
+        await submitted;
+        await settle();
+        const turn = {id: "first", status: "completed", items: []};
+        respond(socket, requests(socket, "turn/start").at(-1), {turn: {...turn, status: "inProgress"}});
+        await settle();
+        assert.equal(requests(socket, "thread/attachment/add").length, 0);
+        for (const id of ["first", "second"]) {
+            socket.receive(appserver({method: "turn/completed", params: {threadId: "created", turn: {...turn, id}}}));
+            await settle();
+        }
+        const saves = requests(socket, "thread/attachment/add");
+        assert.equal(saves.length, 1);
+        assert.deepEqual(saves[0].payload.params, {threadId: "created", attachmentType, identityKey: "1", payload: body});
+        assert.equal(requests(socket, "thread/inject_items").length, 0);
+    } finally {
+        session.dispose();
+    }
 });

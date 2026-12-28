@@ -19,6 +19,7 @@ export async function qualifyContextMenus(devTools) {
         const threads = new Map([[source.id, source]]);
         const groups = {project: [{id: "menu-project", name: "Existing project", roots: []}], section: [{id: "menu-section", name: "Existing section"}]};
         const held = [];
+        const revisions = [{id: "saved-1", attachmentType: "codexui.developerInstructions", identityKey: "1", payload: "Original text"}];
         const reply = (request, result) => socket.receive({kind: "appserver", payload: {jsonrpc: "2.0", id: request.id, result}});
         const error = (request, message) => socket.receive({kind: "appserver", payload: {jsonrpc: "2.0", id: request.id, error: {code: -32000, message}}});
         const requests = method => socket.sent.filter(message => message.kind === "appserver" && message.payload.method === method).map(message => message.payload);
@@ -30,12 +31,17 @@ export async function qualifyContextMenus(devTools) {
             } else if (envelope.kind === "appserver" && (threads.has(request?.params?.threadId)
                 || ["project/create", "threadSection/create", "project/list", "threadSection/list", "thread/list"].includes(request?.method))) {
                 socket.sent.push(envelope);
-                if (["thread/fork", "thread/unsubscribe", "project/create", "threadSection/create", "thread/metadata/update", "thread/section/move"].includes(request.method) || request.method === "thread/resume" && Object.hasOwn(request.params, "developerInstructions")) {
+                if (["thread/fork", "thread/unsubscribe", "project/create", "threadSection/create", "thread/metadata/update", "thread/section/move"].includes(request.method) || request.method === "thread/resume" && request.params.cwd === "/retry") {
                     held.push(request);
                 } else {
                     const thread = threads.get(request.params.threadId);
                     if (request.method === "thread/resume") { thread.status = {type: "idle"}; }
-                    const result = request.method === "thread/resume" || request.method === "thread/read" ? {thread}
+                    if (request.method === "thread/attachment/add") {
+                        revisions.push({...request.params, id: "saved-" + (revisions.length + 1)});
+                    }
+                    const result = request.method === "thread/attachment/list" ? {data: revisions, nextCursor: null}
+                        : request.method === "thread/attachment/add" ? {outcome: "created", attachment: revisions.at(-1)}
+                        : request.method === "thread/resume" || request.method === "thread/read" ? {thread}
                         : request.method === "thread/turns/list" ? {data: thread.turns.toReversed(), nextCursor: null}
                         : request.method === "thread/items/list" ? {data: thread.turns.find(turn => turn.id === request.params.turnId).items.toReversed().map(item => ({turnId: request.params.turnId, item})), nextCursor: null}
                         : request.method === "project/list" ? {data: groups.project, nextCursor: null}
@@ -160,52 +166,82 @@ export async function qualifyContextMenus(devTools) {
         dialog = document.querySelector('[aria-labelledby="thread-options-title"]');
         const beforeUnsubscribe = requests("thread/unsubscribe").length;
         [...dialog.querySelectorAll("button")].find(button => button.textContent === "Cancel").click(); await frame();
-        const cancelledInstructions = requests("thread/unsubscribe").length === beforeUnsubscribe;
-        for (const cancelPending of [true, false]) {
-            await openThreadMenu(); threadAction("Change developer instructions…").click(); await frame();
-            dialog = document.querySelector('[aria-labelledby="thread-options-title"]');
-            const developer = [...dialog.querySelectorAll("label")].find(label => label.querySelector("span")?.textContent === "Developer instructions").querySelector("textarea");
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(developer, "  Browser revision\\n");
-            developer.dispatchEvent(new Event("input", {bubbles: true})); await frame();
-            if (!cancelPending) { input(dialog.querySelector("input:not([type=checkbox])"), "/retry"); await frame(); }
-            dialog.querySelector('button[type="submit"]').click();
-            await waitFor(() => held.some(request => request.method === "thread/unsubscribe"), "unsubscribe missing");
-            const unsubscribe = held.splice(held.findIndex(request => request.method === "thread/unsubscribe"), 1)[0];
-            const beforeResume = requests("thread/resume").length;
-            reply(unsubscribe, {status: "unsubscribed"}); await frame();
-            if (requests("thread/resume").length !== beforeResume) { throw new Error("resume ran before closure"); }
-            if (cancelPending) {
-                await openThreadMenu(); threadAction("Unsubscribe").click(); await frame();
+        const cancelledInstructions = requests("thread/unsubscribe").length === beforeUnsubscribe && !requests("thread/inject_items").length;
+        const editorFor = parent => [...parent.querySelectorAll("label")].find(label =>
+            label.querySelector("span")?.textContent === "Developer instructions").querySelector("textarea");
+        const replaceText = async (parent, expected, value) => {
+            const editor = editorFor(parent);
+            if (editor.disabled || editor.value !== expected) {
+                throw new Error("Developer editor did not show the current raw text");
             }
-            source.status = {type: "notLoaded"};
-            socket.receive({kind: "appserver", payload: {method: "thread/closed", params: {threadId: source.id}}}); await frame();
-            if (cancelPending) {
-                if (requests("thread/resume").length !== beforeResume) { throw new Error("cancelled change resumed"); }
-                await openThreadMenu();
-                if (threadAction("Resume").disabled || threadAction("Resume with options…").disabled) { throw new Error("unloaded resume actions unavailable"); }
-                threadAction("Resume").click(); await frame();
-                source.status = {type: "idle"};
-                socket.receive({kind: "appserver", payload: {method: "thread/status/changed", params: {threadId: source.id, status: source.status}}}); await frame();
-            } else {
-                await waitFor(() => held.some(request => request.method === "thread/resume"), "replacement resume missing");
-                const resume = held.splice(held.findIndex(request => request.method === "thread/resume"), 1)[0];
-                if (resume.params.developerInstructions !== "  Browser revision\\n" || Object.hasOwn(resume.params, "baseInstructions")) {
-                    throw new Error("resume changed the supplied instruction text or unrelated fields");
-                }
-                error(resume, "Resume rejected for retry qualification"); await frame();
-                await openThreadMenu(); threadAction("Resume with options…").click(); await frame();
-                dialog = document.querySelector('[aria-labelledby="thread-options-title"]');
-                if (dialog.querySelector("input:not([type=checkbox])").value !== "/retry" ||
-                    ![...dialog.querySelectorAll("textarea")].some(editor => editor.value === "  Browser revision\\n")) {
-                    throw new Error("failed resume lost the authored draft");
-                }
-                dialog.querySelector('button[type="submit"]').click();
-                await waitFor(() => held.some(request => request.method === "thread/resume"), "retry resume missing");
-                const retry = held.splice(held.findIndex(request => request.method === "thread/resume"), 1)[0];
-                if (JSON.stringify(retry.params) !== JSON.stringify(resume.params)) { throw new Error("retry changed the retained options"); }
-                source.cwd = "/retry"; source.status = {type: "idle"}; reply(retry, {thread: source}); await frame();
-            }
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, value);
+            editor.dispatchEvent(new Event("input", {bubbles: true}));
+            await frame();
+        };
+        await openThreadMenu();
+        threadAction("Change developer instructions…").click();
+        await frame();
+        dialog = document.querySelector('[aria-labelledby="thread-options-title"]');
+        await replaceText(dialog, "Original text", "  Browser revision\\n");
+        dialog.querySelector('button[type="submit"]').click();
+        await waitFor(() => revisions.length === 2, "developer revision was not saved");
+        const message = requests("thread/inject_items").at(-1).params.items[0];
+        if (message.role !== "developer" || !message.content[0].text.endsWith("  Browser revision\\n")
+            || revisions[1].payload !== "  Browser revision\\n" || requests("thread/unsubscribe").length !== beforeUnsubscribe) {
+            throw new Error("direct edit changed subscription or raw text");
         }
+
+        await frame();
+        await openThreadMenu();
+        threadAction("Unsubscribe").click();
+        await waitFor(() => held.some(request => request.method === "thread/unsubscribe"), "unsubscribe missing");
+        const unsubscribe = held.splice(held.findIndex(request => request.method === "thread/unsubscribe"), 1)[0];
+        const beforeResume = requests("thread/resume").length;
+        reply(unsubscribe, {status: "unsubscribed"});
+        source.status = {type: "notLoaded"};
+        socket.receive({kind: "appserver", payload: {method: "thread/closed", params: {threadId: source.id}}});
+        await frame();
+        if (requests("thread/resume").length !== beforeResume) {
+            throw new Error("plain unsubscribe resumed automatically");
+        }
+
+        await openThreadMenu();
+        if (threadAction("Resume").disabled || threadAction("Resume with options…").disabled) {
+            throw new Error("unloaded resume actions unavailable");
+        }
+        threadAction("Resume with options…").click();
+        await frame();
+        dialog = document.querySelector('[aria-labelledby="thread-options-title"]');
+        await replaceText(dialog, "  Browser revision\\n", "");
+        input(dialog.querySelector("input:not([type=checkbox])"), "/retry");
+        await frame();
+        dialog.querySelector('button[type="submit"]').click();
+        await waitFor(() => held.some(request => request.method === "thread/resume"), "resume missing");
+        const resume = held.splice(held.findIndex(request => request.method === "thread/resume"), 1)[0];
+        if (Object.hasOwn(resume.params, "developerInstructions") || Object.hasOwn(resume.params, "baseInstructions")) {
+            throw new Error("resume must omit instruction overrides");
+        }
+        error(resume, "Resume rejected for retry qualification");
+        await frame();
+        await openThreadMenu();
+        threadAction("Resume with options…").click();
+        await frame();
+        dialog = document.querySelector('[aria-labelledby="thread-options-title"]');
+        if (dialog.querySelector("input:not([type=checkbox])").value !== "/retry" || editorFor(dialog).value !== ""
+            || requests("thread/inject_items").length !== 1) {
+            throw new Error("failed resume lost or applied the authored draft");
+        }
+        dialog.querySelector('button[type="submit"]').click();
+        await waitFor(() => held.some(request => request.method === "thread/resume"), "retry resume missing");
+        const retry = held.splice(held.findIndex(request => request.method === "thread/resume"), 1)[0];
+        if (JSON.stringify(retry.params) !== JSON.stringify(resume.params)) {
+            throw new Error("retry changed the retained options");
+        }
+        source.cwd = "/retry";
+        source.status = {type: "idle"};
+        reply(retry, {thread: source});
+        await waitFor(() => revisions.length === 3 && revisions[2].payload === "", "resume failed to clear the developer text");
+        await frame();
         const subscriptionHistory = document.querySelectorAll('button[aria-label="Turn actions"]').length === 3 && !!row();
         await openThreadMenu(); threadAction("Change developer instructions…").click(); await frame();
         socket.send = original;

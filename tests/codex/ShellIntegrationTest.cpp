@@ -3825,6 +3825,29 @@ void subscriptionActionsKeepTheConversationVisible(Configuration& configuration)
                                 }),
             "Resume submits no overrides and uses the context target");
 
+    std::string token;
+    const auto populate = [&](QDialog* dialog) {
+        const auto pending = takeQtMessages(channels);
+        const auto request = std::ranges::find_if(pending, [](const auto& message) {
+            const auto* action = std::get_if<NodeAction>(&message);
+
+            return action && action->kind == NodeActionKind::ReadDeveloperInstructions;
+        });
+        require(request != pending.end(), "dialog requests current instructions");
+        if (request != pending.end()) {
+            const auto& action = std::get<NodeAction>(*request);
+            require(action.target->id().canonical == "subscription-source", "read uses the selected context target");
+            token = action.correlation;
+            worker.instructionHistory(action.target, {{"token", Value(token)}, {"text", Value("  Active text\n")}});
+            require(spinUntil([&] {
+                        return std::ranges::any_of(dialog->findChildren<QPlainTextEdit*>(), [](auto* editor) {
+                            return editor->accessibleName() == "Developer instructions" && editor->isEnabled() &&
+                                   editor->toPlainText() == "  Active text\n";
+                        });
+                    }),
+                    "current developer text is editable verbatim");
+        }
+    };
     for (const bool cancel : {true, false}) {
         if (!cancel) {
             auto read = FrontendSessionTestPeer::graph(session).tryRead();
@@ -3842,11 +3865,7 @@ void subscriptionActionsKeepTheConversationVisible(Configuration& configuration)
                                                 return edit->text() == (cancel ? "/tmp" : "/retry");
                                             }),
                         "resume reopens with the retained workspace after failure");
-                for (auto* check : dialog->findChildren<QCheckBox*>()) {
-                    if (check->text() == "Replace developer instructions") {
-                        check->setChecked(true);
-                    }
-                }
+                populate(dialog);
                 for (auto* edit : dialog->findChildren<QPlainTextEdit*>()) {
                     if (edit->accessibleName() == "Developer instructions") {
                         edit->setPlainText("  Revised instructions\n");
@@ -3874,7 +3893,9 @@ void subscriptionActionsKeepTheConversationVisible(Configuration& configuration)
         require((submitted == messages.end()) == cancel, "Cancel leaves the subscription untouched");
         if (!cancel && submitted != messages.end()) {
             const auto& action = std::get<NodeAction>(*submitted);
-            require(action.payload == Value::Object{{"cwd", "/retry"}, {"developerInstructions", Value("  Revised instructions\n")}},
+            require(action.payload == Value::Object{{"cwd", "/retry"},
+                                                    {"instructionRequest", Value(token)},
+                                                    {"developerInstructions", Value("  Revised instructions\n")}},
                     "resume preserves exact developer text and omits unchanged fields");
         }
     }
@@ -3882,26 +3903,26 @@ void subscriptionActionsKeepTheConversationVisible(Configuration& configuration)
     const auto source = read ? read->find({NodeKind::Thread, "subscription-source"}) : NodeRef{};
     read.reset();
     for (const auto* method : {"fs/getMetadata", "thread/unsubscribe"}) {
-        static_cast<void>(worker.threadSubscription(source, "unsubscribing", Value::Object{{"developerInstructions", "Pending"}}));
+        static_cast<void>(worker.threadSubscription(source, "unsubscribing"));
         const ProtocolRequestId id(std::string("subscription-") + method);
         DecodedMessage request{DecodedMessageKind::ClientRequest, method, id, {{"threadId", "subscription-source"}}};
         request.requestTarget = source;
         const auto pending = worker.applyDetailed(std::move(request));
         require(spinUntil([&] {
                     auto* action = openAction(u"Unsubscribe");
-                    return action && action->isEnabled() && action->toolTip().contains("Cancel");
+                    return action && !action->isEnabled();
                 }),
-                "the pending subscription request still allows cancellation from the menu");
+                "the pending unsubscribe cannot be submitted twice");
         const Value::Object result =
             std::string_view(method) == "fs/getMetadata" ? Value::Object{{"isFile", true}} : Value::Object{{"status", "unsubscribed"}};
         static_cast<void>(worker.apply({DecodedMessageKind::ClientResult, method, id, result, pending.primary}));
     }
-    static_cast<void>(worker.threadSubscription(source, "waiting", Value::Object{{"developerInstructions", "Pending"}}));
+    static_cast<void>(worker.threadSubscription(source, "saving"));
     require(spinUntil([&] {
                 auto* action = openAction(u"Unsubscribe");
-                return action && action->isEnabled() && action->toolTip().contains("Cancel");
+                return action && !action->isEnabled();
             }),
-            "Unsubscribe cancels a pending instruction change");
+            "Unsubscribe waits for an in-flight change");
     if (auto* popup = QApplication::activePopupWidget()) {
         popup->close();
     }
@@ -3920,6 +3941,12 @@ void subscriptionActionsKeepTheConversationVisible(Configuration& configuration)
         auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
         require(dialog && dialog->windowTitle() == "Change developer instructions", "combined action opens the existing options form");
         if (dialog) {
+            populate(dialog);
+            for (auto* edit : dialog->findChildren<QPlainTextEdit*>()) {
+                if (edit->accessibleName() == "Developer instructions") {
+                    edit->clear();
+                }
+            }
             dialog->accept();
         }
     });
@@ -3928,10 +3955,12 @@ void subscriptionActionsKeepTheConversationVisible(Configuration& configuration)
     }
     messages = takeQtMessages(channels);
     require(std::ranges::any_of(messages,
-                                [](const auto& message) {
+                                [&](const auto& message) {
                                     const auto* action = std::get_if<NodeAction>(&message);
+
                                     return action && action->kind == NodeActionKind::ChangeDeveloperInstructions &&
-                                           action->payload == Value::Object{{"developerInstructions", Value("")}};
+                                           action->payload ==
+                                               Value::Object{{"instructionRequest", Value(token)}, {"developerInstructions", Value("")}};
                                 }),
             "the combined action can explicitly clear developer instructions without unrelated overrides");
     require(list->currentItem() == threadItem(list, "subscription-other") && threadItem(list, "subscription-source"),
@@ -8354,12 +8383,16 @@ int main(int argc, char **argv) {
   core::SNodeC::init(argc, argv);
 
   using namespace codexui::codex;
+  const bool instructionsOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_INSTRUCTIONS_ONLY");
   const bool scrollOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SUBMIT_SCROLL_ONLY");
   const bool selectionOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_SELECTION_ONLY");
   const bool routingOnly = qEnvironmentVariableIsSet("CODEXUI_TEST_ROUTING_ONLY");
-  const bool inspectionOnly = scrollOnly || selectionOnly || routingOnly || qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") ||
+  const bool inspectionOnly = instructionsOnly || scrollOnly || selectionOnly || routingOnly ||
+                              qEnvironmentVariableIsSet("CODEXUI_TEST_INSPECTION_ONLY") ||
                               qEnvironmentVariableIsSet("CODEXUI_TEST_MCP_FORMS_ONLY");
-  if (routingOnly) {
+  if (instructionsOnly) {
+      subscriptionActionsKeepTheConversationVisible(*configuration);
+  } else if (routingOnly) {
       turnRemovalConfirmationTargetsTheCapturedTurn(*configuration);
       conversationPresentationBurstIsFrameBounded(*configuration);
       requestAncestorMoveRetainsVisibleInteractionIdentity(*configuration);

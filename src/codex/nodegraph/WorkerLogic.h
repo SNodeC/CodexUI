@@ -105,6 +105,7 @@ public:
                                                      Value::Object fields);
 
   [[nodiscard]] ChannelSendStatus filesystemState(std::string key, Value::Object fields);
+  void instructionHistory(const NodeRef& thread, Value::Object history);
   [[nodiscard]] ChannelSendStatus threadSubscription(const NodeRef& thread, std::string phase, std::optional<Value::Object> options = {});
 
   [[nodiscard]] ChannelSendStatus threadHydration(const NodeRef &thread,

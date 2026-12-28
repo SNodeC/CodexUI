@@ -58,6 +58,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
+#include <QUuid>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -545,6 +546,8 @@ namespace codexui::codex {
         std::shared_ptr<std::atomic_bool> alive;
         QThreadPool projectionPool;
         std::optional<NewThreadDraft> newThreadDraft;
+        std::function<void(const nodegraph::NodeGraph::ReadAccess&)> loadInstructionEditor;
+
         std::string creationDraftCorrelation;
         std::uint64_t nextCreationDraftSerial = 1;
         std::uint64_t observedProviderAuthorityRevision = 0;
@@ -1691,6 +1694,9 @@ namespace codexui::codex {
                                                      : uiAdapter.inspectorAffected(change, boundGraphThread, *inspectorProjection, *read)));
         pendingChrome = pendingChrome || updateChrome;
         const bool fallbackAffected = graphUiFallbackAffected(change, *read);
+        if (loadInstructionEditor) {
+            loadInstructionEditor(*read);
+        }
         read.reset();
         if (authorityAdvanced && newThreadDraft) {
             readThreadDefaults();
@@ -2317,7 +2323,36 @@ namespace codexui::codex {
                                    [this] {
                                        return session.filesystemAccess();
                                    });
-            if (dialog.exec() == QDialog::Accepted) {
+            const auto token = utf8(QUuid::createUuid().toString());
+            std::optional<QString> original;
+            bool loaded = false;
+            bool unsaved = false;
+            loadInstructionEditor = [&](const nodegraph::NodeGraph::ReadAccess& read) {
+                if (!read.live(thread)) {
+                    dialog.reject();
+                } else if (!loaded) {
+                    const auto* history = valueMember(*read.state(thread), "instructionHistory");
+                    if (history && history->asObject() && exactStringFromValue(valueMember(*history->asObject(), "token")) == token) {
+                        loaded = true;
+                        const auto& fields = *history->asObject();
+                        if (const auto* body = valueMember(fields, "text"); body && body->asString()) {
+                            original = text(*body->asString());
+                        }
+                        auto current = initial.resumeDeveloperInstructions ? initial.resumeDeveloperInstructions : original;
+                        if (const auto* pending = valueMember(fields, "unsaved"); pending && pending->asString()) {
+                            current = text(*pending->asString());
+                            unsaved = true;
+                        }
+                        dialog.loadInstructions(current, text(exactStringFromValue(valueMember(fields, "error"))), unsaved);
+                    }
+                }
+            };
+
+            nodegraph::NodeAction request{thread, nodegraph::NodeActionKind::ReadDeveloperInstructions, {}, {}, {}, token};
+            const bool accepted = sendNodeAction(std::move(request), QStringLiteral("Could not request developer instructions.")) &&
+                                  dialog.exec() == QDialog::Accepted;
+            loadInstructionEditor = {};
+            if (accepted && loaded) {
                 const auto draft = dialog.draft();
                 nodegraph::NodeAction action{thread,
                                              changeInstructions ? nodegraph::NodeActionKind::ChangeDeveloperInstructions
@@ -2326,16 +2361,19 @@ namespace codexui::codex {
                                              {},
                                              {},
                                              {}};
-                if (draft.workspace != text(row->cwd)) {
+                if (!changeInstructions && draft.workspace != text(row->cwd)) {
                     action.payload.emplace("cwd", utf8(draft.workspace));
                 }
-                if (draft.resumeBaseInstructions) {
+                if (!changeInstructions && draft.resumeBaseInstructions) {
                     action.payload.emplace("baseInstructions", utf8(*draft.resumeBaseInstructions));
                 }
-                if (draft.resumeDeveloperInstructions) {
+                if (draft.resumeDeveloperInstructions && (unsaved || draft.resumeDeveloperInstructions != original)) {
+                    action.payload.emplace("instructionRequest", token);
                     action.payload.emplace("developerInstructions", utf8(*draft.resumeDeveloperInstructions));
                 }
-                static_cast<void>(sendNodeAction(std::move(action), QStringLiteral("Resume options were not admitted.")));
+                if (!changeInstructions || !action.payload.empty()) {
+                    static_cast<void>(sendNodeAction(std::move(action), QStringLiteral("Resume options were not admitted.")));
+                }
             }
         }
     }
@@ -2415,7 +2453,7 @@ namespace codexui::codex {
                 if (!baseInstructions.isEmpty()) {
                     action.payload.emplace("baseInstructions", utf8(baseInstructions));
                 }
-                const QString developerInstructions = draft.developerInstructions.trimmed();
+                const QString developerInstructions = draft.developerInstructions;
                 if (!developerInstructions.isEmpty()) {
                     action.payload.emplace("developerInstructions", utf8(developerInstructions));
                 }

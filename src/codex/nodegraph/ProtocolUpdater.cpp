@@ -2138,7 +2138,8 @@ NodeRef ProtocolUpdater::applyOperation(NodeGraph::WriteAccess &write,
       // The empty response acknowledges enqueueing only. Keep the existing
       // operation until the authoritative settings notification arrives.
       write.setStatus(operation, NodeStatus::Running);
-  } else if (message.kind == DecodedMessageKind::ClientResult) {
+  } else if (message.kind == DecodedMessageKind::ClientResult && message.method != "thread/inject_items" &&
+             message.method != "thread/attachment/list" && message.method != "thread/attachment/add") {
       DecodedMessage correlated = message;
       const auto request = operationState->fields.find("requestPayload");
       if (request != operationState->fields.end()) {

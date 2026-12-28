@@ -2814,7 +2814,7 @@ void ThreadPane::showContextMenu(const QPoint& position) {
             };
             addAction(QStringLiteral("Reload"), &Actions::reload)->setEnabled(providerReady);
             const bool subscriptionReady = canControl && item->subscriptionUnavailable.empty();
-            const bool waiting = item->subscriptionPhase == "waiting" || item->subscriptionPhase == "unsubscribing";
+            const bool paused = item->subscriptionPhase == "paused";
             const bool unloaded = item->status.semantic == nodegraph::NodeStatus::NotLoaded;
             for (const auto& entry : {std::pair{QStringLiteral("Resume"), &Actions::resume},
                                       {QStringLiteral("Resume with options…"), &Actions::resumeWithOptions},
@@ -2823,14 +2823,11 @@ void ThreadPane::showContextMenu(const QPoint& position) {
                 QAction* action = addAction(entry.first, entry.second);
                 const bool resume = entry.second == &Actions::resume;
                 const bool options = entry.second == &Actions::resumeWithOptions;
-                const bool unsubscribe = entry.second == &Actions::unsubscribe;
-                action->setEnabled(subscriptionReady && item->subscriptionPhase != "resuming" &&
-                                   (unsubscribe ? (waiting || (!unloaded && item->subscriptionPhase.empty()))
-                                                : !waiting && (options  ? unloaded
-                                                               : resume ? (unloaded || item->subscriptionPhase == "paused")
-                                                                        : !unloaded)));
-                action->setToolTip(unsubscribe && waiting ? QStringLiteral("Cancel the pending resume and keep this thread unsubscribed.")
-                                                          : text(item->subscriptionUnavailable));
+                action->setEnabled(subscriptionReady && (item->subscriptionPhase.empty() || paused) &&
+                                   (options  ? unloaded
+                                    : resume ? (unloaded || paused)
+                                             : !unloaded && !paused));
+                action->setToolTip(text(item->subscriptionUnavailable));
             }
             addAction(QStringLiteral("Timing details"), &Actions::timing);
             if (item->hasServerId) {

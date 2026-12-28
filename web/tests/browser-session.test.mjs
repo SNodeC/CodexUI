@@ -607,6 +607,8 @@ test("stream deltas reconcile prompts only when a user message can materialize",
     session.dispose();
 });
 
+const instructionPrefix = JSON.parse(readFileSync(new URL("../../tests/fixtures/thread-subscriptions.json", import.meta.url))).prefix;
+
 test("new threads promote one draft identity into the authoritative row", async () => {
     const socket = new FakeSocket();
     const session = new BrowserFrontendSession("ws://bridge.test/", () => socket);
@@ -635,7 +637,7 @@ test("new threads promote one draft identity into the authoritative row", async 
     assert.ok(create);
     assert.deepEqual(create.payload.params, {
         model: "gpt-current", approvalPolicy: "never", cwd: "/workspace", baseInstructions: "Base context",
-        developerInstructions: "Developer context", ephemeral: true,
+        developerInstructions: instructionPrefix + "Developer context", ephemeral: true,
     });
     assert.equal(await session.submitPrompt("queued during creation", [], {effort: "must-not-steer"},
         {model: "must-not-create"}), true);
@@ -854,7 +856,7 @@ test("ephemeral Fork with options sends adjustable fields without a rename", asy
     const fork = requests(socket, "thread/fork").at(-1);
     assert.deepEqual(fork.payload.params, {
         threadId: "source", excludeTurns: true, cwd: "/new", baseInstructions: "Base",
-        developerInstructions: "Developer", ephemeral: true,
+        developerInstructions: instructionPrefix + "Developer", ephemeral: true,
     });
     respond(socket, fork, {thread: {id: "advanced", name: "Provider name", cwd: "/new"}});
     await Promise.resolve(); await Promise.resolve();

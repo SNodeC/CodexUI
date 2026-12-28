@@ -23,6 +23,17 @@ import type {PendingRequestSubmission} from "./PendingRequestResponses.js";
 import type {SettingDraft} from "./TurnSettingsOptions.js";
 
 export const DraftThreadId = "__codexui_new_thread__";
+const instructionType = "codexui.developerInstructions";
+const instructionPrefix = `CodexUI custom developer instructions
+
+Only the most recent set of CodexUI custom developer instructions in this thread is active. Each set is complete and self-contained. All earlier sets are obsolete and must be disregarded in their entirety, including instructions that do not conflict with the current set.
+
+An empty set means that no CodexUI custom developer instructions are active.
+
+Current instructions
+
+`;
+
 const MaximumProtocolFrames = 500;
 const MaximumHistoricalHydrations = 8;
 const MaximumItemHydrations = 8;
@@ -47,6 +58,7 @@ function retainedProtocolFrame(frame: JsonObject): unknown {
 const actionMethods = {
     "fs.readDirectory": "fs/readDirectory", "fs.getMetadata": "fs/getMetadata", "fs.writeFile": "fs/writeFile",
     "threads.list": "thread/list", "thread.read": "thread/read", "thread.create": "thread/start",
+    "instructions.list": "thread/attachment/list", "instructions.save": "thread/attachment/add", "instructions.inject": "thread/inject_items",
     "thread.workspace": "thread/settings/update", "thread.resume": "thread/resume", "thread.unsubscribe": "thread/unsubscribe", "thread.fork": "thread/fork", "thread.rename": "thread/name/set",
     "thread.turns.list": "thread/turns/list", "thread.items.list": "thread/items/list",
     "thread.revert": "thread/revert", "thread.archive": "thread/archive", "thread.unarchive": "thread/unarchive", "thread.delete": "thread/delete",
@@ -71,6 +83,7 @@ export interface BrowserSessionSnapshot {
     readonly bridgeUrl: string;
 }
 export interface NewThreadDraft extends PromptRecoveryContext {attachments?: AttachmentDraft[]; resumeBaseInstructions?: string; resumeDeveloperInstructions?: string}
+export interface InstructionHistory {id: string; key: string; full: boolean; text?: string; unsaved?: string}
 export interface ResumeOptions extends JsonObject {cwd?: string; baseInstructions?: string; developerInstructions?: string}
 
 export type ThreadSortCriterion = "alphanumeric" | "created" | "recent" | "section";
@@ -119,8 +132,10 @@ export function suggestForkName(sourceTitle: string, existingThreadTitles: reado
 type ThreadPhase = "cold" | "hydrating" | "ready" | "resuming" | "failed";
 interface ThreadRuntimeState {
     phase: ThreadPhase;
-    subscriptionPhase?: "unsubscribing" | "waiting" | "resuming" | "paused" | undefined;
+    subscriptionPhase?: "unsubscribing" | "saving" | "resuming" | "paused" | undefined;
     resumeOptions?: ResumeOptions | undefined;
+    initialInstructions?: string;
+    unsavedInstructions?: {key: string; text: string};
     historyPageInFlight: boolean;
     itemRequests: number;
     readonly seenHistoryCursors: Set<string>;
@@ -383,7 +398,7 @@ export class BrowserFrontendSession {
         } else this.viewportState.retire(DraftThreadId);
         this.newThreadDraft = {
             workspace: draft.workspace.trim(), name: draft.ephemeral ? "" : draft.name.trim(),
-            baseInstructions: draft.baseInstructions.trim(), developerInstructions: draft.developerInstructions.trim(),
+            baseInstructions: draft.baseInstructions.trim(), developerInstructions: draft.developerInstructions,
             ephemeral: draft.ephemeral,
             ...(draft.attachments ? {attachments: draft.attachments} : {}),
             ...(draft.projectId ? {projectId: draft.projectId} : {}),
@@ -565,7 +580,9 @@ export class BrowserFrontendSession {
             const threadDraft = this.newThreadDraft;
             const createOptions: JsonObject = {...threadOptions};
             if (threadDraft?.baseInstructions) createOptions.baseInstructions = threadDraft.baseInstructions;
-            if (threadDraft?.developerInstructions) createOptions.developerInstructions = threadDraft.developerInstructions;
+            if (threadDraft?.developerInstructions) {
+                createOptions.developerInstructions = instructionPrefix + threadDraft.developerInstructions;
+            }
             if (threadDraft?.ephemeral) createOptions.ephemeral = true;
             if (threadDraft?.projectId) createOptions.projectId = threadDraft.projectId;
             if (threadDraft) { createOptions.cwd = threadDraft.workspace; }
@@ -594,6 +611,9 @@ export class BrowserFrontendSession {
             destination = id;
             const runtime = this.threadRuntime(id);
             runtime.phase = "ready";
+            if (threadDraft?.developerInstructions && !threadDraft.ephemeral) {
+                runtime.initialInstructions = threadDraft.developerInstructions;
+            }
             const requestedName = threadDraft?.ephemeral ? "" : (threadDraft?.name ?? "");
             this.newThreadDraft = undefined;
             if (requestedName !== "") {
@@ -710,72 +730,167 @@ export class BrowserFrontendSession {
         }
         return reason;
     }
-    resumeThread(threadId: string, options: ResumeOptions = {}, presentationKey?: string, unsubscribeFirst = false): void {
+    async instructionHistory(threadId: string, presentationKey?: string): Promise<InstructionHistory> {
+        const runtime = this.threadRuntime(threadId);
+        const current = () => this.canSubmit() && this.matchesThreadPresentation(threadId, presentationKey)
+            && this.runtimeByThread.get(threadId) === runtime;
+        if (!current()) {
+            throw new Error("Developer instructions require controller access to the current thread.");
+        }
+
+        const response = await this.requestPromise("instructions.list", {threadId, limit: 100}, current, false);
+        const data = member(response.data, "data");
+        if (!current() || !response.ok || !Array.isArray(data) || member(response.data, "nextCursor") != null) {
+            throw new Error("Could not verify developer instruction history.");
+        }
+
+        let revision = 0;
+        const history: InstructionHistory = {id: "", key: "1", full: data.length >= 100};
+        for (const item of data) {
+            if (item?.attachmentType === instructionType) {
+                const number = Number(item.identityKey);
+                if (!Number.isInteger(number) || number < 1 || number >= 2147483647 || String(number) !== item.identityKey
+                    || !stringMember(item, "id") || typeof item.payload !== "string") {
+                    throw new Error("Invalid developer instruction revision.");
+                }
+                if (number > revision) {
+                    revision = number;
+                    history.id = item.id;
+                    history.text = item.payload;
+                    history.key = String(number + 1);
+                }
+            }
+        }
+
+        const pending = runtime.unsavedInstructions;
+        if (pending?.key === history.key) {
+            history.unsaved = pending.text;
+        } else if (pending && pending.text !== history.text) {
+            throw new Error("Saved instructions conflict with the applied change.");
+        } else if (pending) {
+            delete runtime.unsavedInstructions;
+        }
+
+        return history;
+    }
+
+    private async changeInstructions(threadId: string, text: string, previousId?: string, initial = false): Promise<void> {
+        const runtime = this.threadRuntime(threadId);
+        runtime.subscriptionPhase = "saving";
+        this.publish();
+        const current = () => this.canSubmit() && this.runtimeByThread.get(threadId) === runtime && runtime.subscriptionPhase === "saving";
+        try {
+            const history: InstructionHistory = initial ? {id: "", key: "1", full: false} : await this.instructionHistory(threadId);
+            if (!current() || previousId !== undefined && history.id !== previousId) {
+                throw new Error("Developer instructions changed. Reopen the dialog.");
+            }
+            if (initial || history.unsaved !== undefined || text !== history.text) {
+                if (history.full || new TextEncoder().encode(JSON.stringify(text)).length > 65536) {
+                    throw new Error("Instruction history is full or the new text is too large.");
+                }
+
+                if (!initial && history.unsaved !== text) {
+                    const status = this.model.thread(threadId)?.status.semantic;
+                    if (status === "notLoaded" || status === "running" || this.model.activeTurnId(threadId)) {
+                        throw new Error("The thread must be loaded and idle to change instructions.");
+                    }
+                    const content = [{type: "input_text", text: instructionPrefix + text}];
+                    const items = [{type: "message", role: "developer", content}];
+                    const result = await this.requestPromise("instructions.inject", {threadId, items}, current, false);
+                    if (!result.ok || !current()) {
+                        throw new Error("Developer instruction change was not confirmed. " + this.errorMessage(result));
+                    }
+                }
+
+                const params = {threadId, attachmentType: instructionType, identityKey: history.key, payload: text};
+                const saved = await this.requestPromise("instructions.save", params, current, false);
+                const item = member(saved.data, "attachment");
+                if (current()) {
+                    if (!saved.ok || member(item, "payload") !== text || stringMember(item, "attachmentType") !== instructionType
+                        || stringMember(item, "identityKey") !== history.key) {
+                        runtime.unsavedInstructions = {key: history.key, text};
+                        throw new Error("Instructions applied, but history was not confirmed. Reopen to retry saving.");
+                    }
+                    delete runtime.unsavedInstructions;
+                }
+            }
+        } catch (error) {
+            if (current()) {
+                this.setNotice(String(error));
+            }
+        } finally {
+            if (current()) {
+                delete runtime.subscriptionPhase;
+                delete runtime.resumeOptions;
+                this.publish();
+                this.dispatchNextPrompt(threadId);
+            }
+        }
+    }
+
+    resumeThread(threadId: string, options: ResumeOptions = {}, presentationKey?: string, change = false, previousId?: string): void {
         const reason = this.subscriptionUnavailable(threadId, presentationKey);
         const phase = this.threadSubscriptionPhase(threadId);
+        const loaded = this.model.thread(threadId)?.status.semantic !== "notLoaded";
+        const {developerInstructions, ...resume} = options;
         if (reason) {
             this.setNotice(reason);
         } else if (phase && phase !== "paused") {
             this.setNotice("Wait for the pending subscription operation.");
-        } else if (unsubscribeFirst) {
-            this.unsubscribeThread(threadId, presentationKey, options);
-        } else if (this.model.thread(threadId)?.status.semantic !== "notLoaded" && (phase !== "paused" || Object.keys(options).length)) {
+        } else if (change) {
+            if (!loaded || phase) {
+                this.setNotice("Resume this thread before editing instructions.");
+            } else if (developerInstructions !== undefined) {
+                void this.changeInstructions(threadId, developerInstructions, previousId);
+            }
+        } else if (loaded && (phase !== "paused" || Object.keys(options).length)) {
             this.setNotice("Resume options require an unloaded thread.");
         } else {
-            this.resumeThreadNow(threadId, options);
-        }
-    }
-    private resumeThreadNow(threadId: string, options: ResumeOptions): void {
-        const runtime = this.threadRuntime(threadId);
-        runtime.subscriptionPhase = "resuming";
-        runtime.resumeOptions = options;
-        void this.performUserOperation("thread.resume", "thread.resume", {...options, threadId, excludeTurns: true}, "Resume thread")?.then(response => {
-            if (!response.stale && this.runtimeByThread.get(threadId) === runtime && runtime.subscriptionPhase === "resuming") {
-                const loaded = response.ok && stringMember(member(response.data, "thread"), "id") === threadId
-                    && this.model.thread(threadId)?.status.semantic !== "notLoaded";
-                runtime.subscriptionPhase = loaded ? undefined : "paused";
-                if (loaded) {
-                    delete runtime.resumeOptions;
-                }
-                if (!loaded) {
-                    this.setNotice(response.ok ? "Resume did not confirm a loaded thread." : this.errorMessage(response));
-                }
-                this.publish();
-            }
-        });
-        this.publish();
-    }
-    unsubscribeThread(threadId: string, presentationKey?: string, options?: ResumeOptions): void {
-        const reason = this.subscriptionUnavailable(threadId, presentationKey);
-        const runtime = this.threadRuntime(threadId);
-        if (reason) {
-            this.setNotice(reason);
-        } else if (!options && (runtime.subscriptionPhase === "waiting" || runtime.subscriptionPhase === "unsubscribing")) {
-            delete runtime.resumeOptions;
-            if (runtime.subscriptionPhase === "waiting") {
-                runtime.subscriptionPhase = "paused";
-            }
-        } else if (runtime.subscriptionPhase && runtime.subscriptionPhase !== "paused") {
-            this.setNotice("Wait for the pending subscription operation.");
-        } else {
-            runtime.subscriptionPhase = "unsubscribing";
+            const runtime = this.threadRuntime(threadId);
+            runtime.subscriptionPhase = "resuming";
             runtime.resumeOptions = options;
-            void this.performUserOperation("thread.unsubscribe", "thread.unsubscribe", {threadId}, "Unsubscribe", presentationKey)?.then(response => {
-                if (!response.stale && this.runtimeByThread.get(threadId) === runtime && runtime.subscriptionPhase === "unsubscribing") {
-                    runtime.subscriptionPhase = response.ok ? (runtime.resumeOptions ? "waiting" : "paused") : undefined;
-                    if (!response.ok) {
-                        this.setNotice(this.errorMessage(response));
-                    } else if (runtime.resumeOptions && this.model.thread(threadId)?.status.semantic === "notLoaded") {
-                        this.resumeThreadNow(threadId, runtime.resumeOptions);
-                    } else if (runtime.resumeOptions) {
-                        this.setNotice("Waiting for app-server to unload the thread. Unsubscribe cancels the pending resume; other subscribers can delay unloading.", false);
+            void this.performUserOperation("thread.resume", "thread.resume", {...resume, threadId, excludeTurns: true}, "Resume thread")?.then(response => {
+                if (!response.stale && this.runtimeByThread.get(threadId) === runtime && runtime.subscriptionPhase === "resuming") {
+                    const confirmed = response.ok && stringMember(member(response.data, "thread"), "id") === threadId
+                        && this.model.thread(threadId)?.status.semantic !== "notLoaded";
+                    if (!confirmed) {
+                        runtime.subscriptionPhase = "paused";
+                        this.setNotice(response.ok ? "Resume did not confirm a loaded thread." : this.errorMessage(response));
+                    } else if (developerInstructions !== undefined) {
+                        void this.changeInstructions(threadId, developerInstructions, previousId);
+                    } else {
+                        delete runtime.subscriptionPhase;
+                        delete runtime.resumeOptions;
                     }
                     this.publish();
                 }
             });
+            this.publish();
         }
-        this.publish();
     }
+
+    unsubscribeThread(threadId: string, presentationKey?: string): void {
+        const reason = this.subscriptionUnavailable(threadId, presentationKey);
+        const runtime = this.threadRuntime(threadId);
+        if (reason) {
+            this.setNotice(reason);
+        } else if (runtime.subscriptionPhase) {
+            this.setNotice("Wait for the pending subscription operation.");
+        } else {
+            runtime.subscriptionPhase = "unsubscribing";
+            void this.performUserOperation("thread.unsubscribe", "thread.unsubscribe", {threadId}, "Unsubscribe", presentationKey)?.then(response => {
+                if (!response.stale && this.runtimeByThread.get(threadId) === runtime && runtime.subscriptionPhase === "unsubscribing") {
+                    runtime.subscriptionPhase = response.ok ? "paused" : undefined;
+                    if (!response.ok) {
+                        this.setNotice(this.errorMessage(response));
+                    }
+                    this.publish();
+                }
+            });
+            this.publish();
+        }
+    }
+
     forkUnavailable(threadId: string, presentationKey?: string, lastTurnId?: string, expectedTurn?: object): string {
         let reason = "";
         const thread = this.model.thread(threadId);
@@ -804,8 +919,8 @@ export class BrowserFrontendSession {
                 if (draft.baseInstructions.trim() !== "") {
                     parameters.baseInstructions = draft.baseInstructions.trim();
                 }
-                if (draft.developerInstructions.trim() !== "") {
-                    parameters.developerInstructions = draft.developerInstructions.trim();
+                if (draft.ephemeral && draft.developerInstructions) {
+                    parameters.developerInstructions = instructionPrefix + draft.developerInstructions;
                 }
                 parameters.ephemeral = draft.ephemeral;
             }
@@ -818,6 +933,9 @@ export class BrowserFrontendSession {
                     }
                     const runtime = this.threadRuntime(id);
                     runtime.phase = "ready";
+                    if (draft?.developerInstructions && !draft.ephemeral) {
+                        void this.changeInstructions(id, draft.developerInstructions);
+                    }
                     if (requestedName !== "") {
                         this.renameThread(id, requestedName);
                     }
@@ -1181,7 +1299,7 @@ export class BrowserFrontendSession {
         const epoch = this.lifecycleEpoch;
         const request = this.sdk.request.bind(this.sdk) as unknown as RawRequest;
         const threadId = stringMember(parameters, "threadId");
-        const recordsActivity = threadId !== "" && !isThreadHydrationAction(action);
+        const recordsActivity = threadId !== "" && !isThreadHydrationAction(action) && action !== "instructions.list" && action !== "instructions.save";
         if (recordsActivity) {
             this.model.noteThreadActivity(threadId, Math.floor(Date.now() / 1000));
             this.schedulePublish();
@@ -1695,12 +1813,13 @@ export class BrowserFrontendSession {
         } else if (type === "workspace.project.changed" || type === "thread.project.changed") {
             this.refreshGroups();
             this.refreshBrowser();
-        } else if (type === "thread.lifecycle" || type === "thread.status.changed") {
+        } else if (type === "turn.upsert" && data.lifecycle === "completed") {
             const threadId = stringMember(frame.scope, "threadId");
             const runtime = this.runtimeByThread.get(threadId);
-            if (this.canSubmit() && runtime?.subscriptionPhase === "waiting" && runtime.resumeOptions
-                && this.model.thread(threadId)?.status.semantic === "notLoaded") {
-                this.resumeThreadNow(threadId, runtime.resumeOptions);
+            if (this.canSubmit() && runtime?.initialInstructions) {
+                const text = runtime.initialInstructions;
+                delete runtime.initialInstructions;
+                void this.changeInstructions(threadId, text, undefined, true);
             }
         } else if (type === "thread.settings.changed") {
             const threadId = stringMember(frame.scope, "threadId");

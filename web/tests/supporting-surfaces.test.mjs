@@ -111,9 +111,20 @@ test("resume forms omit creation-only controls and retain failed replacement dra
         }, onCancel() {}, onContinue() {},
     }));
     assert.doesNotMatch(markup, /Temporary thread|Optional thread name/u);
-    assert.match(markup, /Current instruction text is unavailable/u);
+    assert.match(markup, /latest complete set/u);
     assert.match(markup, /Replace base instructions/u);
     assert.match(markup, /Replace developer instructions/u);
     assert.match(markup, /  Preserved replacement/u);
     assert.match(markup, /type="checkbox" checked=""/u);
+});
+
+test("the developer-only editor shows current text and omits unrelated fields", () => {
+    const markup = renderToStaticMarkup(createElement(NewThreadDialog, {
+        purpose: "instructions", initialWorkspace: "/tmp", initialDraft: {
+            workspace: "/tmp", name: "", baseInstructions: "", developerInstructions: "", ephemeral: false,
+            resumeDeveloperInstructions: "Saved instructions",
+        }, onCancel() {}, onContinue() {},
+    }));
+    assert.match(markup, /Saved instructions/u);
+    assert.doesNotMatch(markup, /Workspace|Base instructions|Optional thread name|Temporary thread|disabled/u);
 });

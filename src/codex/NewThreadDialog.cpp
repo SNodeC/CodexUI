@@ -69,8 +69,8 @@ NewThreadDialog::NewThreadDialog(
     root->setContentsMargins(24, 22, 24, 20);
     root->setSpacing(14);
     root->addWidget(label(heading, "heading"));
-    root->addWidget(label(forResume ? QStringLiteral("Current instruction text is unavailable. Select Replace to supply new text; an empty "
-                                                     "replacement clears it. Unchecked instructions are unchanged.")
+    root->addWidget(label(forResume
+                              ? QStringLiteral("The latest complete set applies. Clear the editor to remove custom developer instructions.")
                           : forFork ? QStringLiteral("Adjust the copied thread context. Model, access, "
                                                      "reasoning, and style remain in the upcoming-turn "
                                                      "controls.")
@@ -138,7 +138,15 @@ NewThreadDialog::NewThreadDialog(
         baseInstructions->setPlainText(initialDraft.resumeBaseInstructions.value_or(QString{}));
         developerInstructions->setPlainText(initialDraft.resumeDeveloperInstructions.value_or(QString{}));
         replaceBase->setChecked(initialDraft.resumeBaseInstructions.has_value());
-        replaceDeveloper->setChecked(initialDraft.resumeDeveloperInstructions.has_value() || purpose == Purpose::ChangeInstructions);
+        replaceDeveloper->setChecked(initialDraft.resumeDeveloperInstructions.has_value());
+        replaceDeveloper->setEnabled(false);
+        developerInstructions->setEnabled(false);
+        developerInstructions->setPlaceholderText(QStringLiteral("Loading developer instructions…"));
+        if (purpose == Purpose::ChangeInstructions) {
+            workspaceRow->parentWidget()->hide();
+            replaceBase->hide();
+            baseInstructions->parentWidget()->hide();
+        }
     }
 
     auto* ephemeralSurface = new QFrame;
@@ -169,7 +177,8 @@ NewThreadDialog::NewThreadDialog(
     auto* cancel = new QPushButton(QStringLiteral("Cancel"));
     cancel->setProperty("kind", "cancel");
     cancel->setMinimumHeight(34);
-    auto* create = new QPushButton(QStringLiteral("Continue"));
+    create = new QPushButton(QStringLiteral("Continue"));
+    create->setEnabled(!forResume);
     create->setProperty("kind", "primary");
     create->setMinimumHeight(34);
     footer->addWidget(cancel);
@@ -198,11 +207,29 @@ NewThreadDialog::NewThreadDialog(
     resize(targetWidth, std::clamp(desiredHeight, minimumHeight(), maximumHeight));
 }
 
+void NewThreadDialog::loadInstructions(std::optional<QString> current, QString error, bool unsaved) {
+    if (error.isEmpty()) {
+        replaceDeveloper->setEnabled(true);
+        replaceDeveloper->setChecked(current.has_value());
+        developerInstructions->setEnabled(current.has_value());
+        developerInstructions->setPlainText(current.value_or(QString{}));
+        developerInstructions->setPlaceholderText(current ? QStringLiteral("No custom developer instructions")
+                                                          : QStringLiteral("No saved text. Select Replace to supply a complete set."));
+        create->setEnabled(true);
+        if (unsaved) {
+            error = QStringLiteral("Applied but not saved. Continue unchanged to retry saving.");
+        }
+    }
+
+    errorLabel->setText(error);
+    errorLabel->setVisible(!error.isEmpty());
+}
+
 NewThreadDraft NewThreadDialog::draft() const {
     NewThreadDraft result{workspace->text().trimmed(),
                           ephemeral->isChecked() ? QString{} : name->text().trimmed(),
                           baseInstructions->toPlainText().trimmed(),
-                          developerInstructions->toPlainText().trimmed(),
+                          developerInstructions->toPlainText(),
                           ephemeral->isChecked()};
     if (replaceBase && replaceBase->isChecked()) {
         result.resumeBaseInstructions = baseInstructions->toPlainText();
@@ -214,7 +241,7 @@ NewThreadDraft NewThreadDialog::draft() const {
 }
 
 void NewThreadDialog::acceptDraft() {
-    if (draft().workspace.isEmpty()) {
+    if (workspace->isVisible() && draft().workspace.isEmpty()) {
         errorLabel->setText(QStringLiteral("Enter the app-server workspace directory."));
         errorLabel->show();
     } else {

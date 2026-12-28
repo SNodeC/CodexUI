@@ -55,6 +55,21 @@ for (const fixture of fixtures) {
             respond(socket, fork, {thread: forked});
             await settle();
 
+            if (fixture.options && !fixture.ephemeral) {
+                const read = requests(socket, "thread/attachment/list").at(-1);
+                assert.equal(read.payload.params.threadId, "forked");
+                respond(socket, read, {data: [], nextCursor: null});
+                await settle();
+                const injection = requests(socket, "thread/inject_items").at(-1);
+                assert.equal(injection.payload.params.threadId, "forked");
+                respond(socket, injection, {});
+                await settle();
+                const add = requests(socket, "thread/attachment/add").at(-1);
+                assert.equal(add.payload.params.payload, "Fork developer");
+                respond(socket, add, {attachment: add.payload.params});
+                await settle();
+            }
+
             assert.equal(await session.submitPrompt("answer the fork while assignments are pending"), true);
             const prompt = requests(socket, "turn/start").at(-1);
             assert.equal(prompt?.payload.params.threadId, "forked");

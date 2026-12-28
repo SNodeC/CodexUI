@@ -22,7 +22,7 @@ import type {AttachmentDraft} from "../conversation/PromptCoordinator.js";
 import type {PendingRequestSubmission} from "./PendingRequestResponses.js";
 import {questionReplies, questionReplyText} from "./PendingRequestResponses.js";
 import {DraftThreadId} from "./BrowserFrontendSession.js";
-import type {BrowserFrontendSession, NewThreadDraft, ThreadSortCriterion} from "./BrowserFrontendSession.js";
+import type {BrowserFrontendSession, InstructionHistory, NewThreadDraft, ThreadSortCriterion} from "./BrowserFrontendSession.js";
 import type {WorkspaceGroup, AgentPresentation} from "../presentation/PresentationModel.js";
 import {shouldSubmitPromptFromKey} from "./ComposerKeyboard.js";
 import {readBrowserStorage, writeBrowserStorage} from "./BrowserStorage.js";
@@ -269,7 +269,6 @@ function ThreadPane({session, onRequestNewThread, onRequestGroup, onRequestForkW
     const providerReady = connection.connected && connection.providerState === "ready";
     const subscriptionPhase = contextThread ? session.threadSubscriptionPhase(contextThread.id) : "";
     const subscriptionReason = contextThread ? session.subscriptionUnavailable(contextThread.id) : "";
-    const waitingForUnload = subscriptionPhase === "waiting" || subscriptionPhase === "unsubscribing";
     const unloaded = contextThread?.status.semantic === "notLoaded";
     const invokeContextAction = (action: () => void) => { contextMenu?.trigger.focus(); setContextMenu(null); action(); };
 
@@ -436,10 +435,10 @@ function ThreadPane({session, onRequestNewThread, onRequestGroup, onRequestForkW
                 title={subscriptionReason} onClick={() => invokeContextAction(() => session.resumeThread(contextThread.id, {}, contextMenu.presentationKey))}>Resume</button>
             <button role="menuitem" disabled={!!subscriptionReason || !unloaded || !!subscriptionPhase && subscriptionPhase !== "paused"}
                 title={subscriptionReason} onClick={() => invokeContextAction(() => onRequestResumeOptions({threadId: contextThread.id, presentationKey: contextMenu.presentationKey}, false))}>Resume with options…</button>
-            <button role="menuitem" disabled={!!subscriptionReason || subscriptionPhase === "resuming" || !waitingForUnload && (unloaded || !!subscriptionPhase)}
-                title={waitingForUnload ? "Cancel the pending resume and keep this thread unsubscribed." : subscriptionReason}
+            <button role="menuitem" disabled={!!subscriptionReason || unloaded || !!subscriptionPhase}
+                title={subscriptionReason}
                 onClick={() => invokeContextAction(() => session.unsubscribeThread(contextThread.id, contextMenu.presentationKey))}>Unsubscribe</button>
-            <button role="menuitem" disabled={!!subscriptionReason || unloaded || !!subscriptionPhase && subscriptionPhase !== "paused"}
+            <button role="menuitem" disabled={!!subscriptionReason || unloaded || !!subscriptionPhase}
                 title={subscriptionReason} onClick={() => invokeContextAction(() => onRequestResumeOptions({threadId: contextThread.id, presentationKey: contextMenu.presentationKey}, true))}>Change developer instructions…</button>
             <CopyButton role="menuitem" label="Copy thread ID" title={contextThread.id} content={{text: contextThread.id, markdown: false}}>Copy thread ID</CopyButton>
             <button role="menuitem" disabled={session.workspaceChangeUnavailable(contextThread.id, contextMenu.presentationKey) !== ""} title={session.workspaceChangeUnavailable(contextThread.id, contextMenu.presentationKey)} onClick={() => invokeContextAction(() => onRequestWorkspace({threadId: contextThread.id, presentationKey: contextMenu.presentationKey}))}>Change workspace…</button>
@@ -694,7 +693,7 @@ function FileSelectionDialog({session, initial, onChoose, onClose, onAttach, rem
     </dialog>;
 }
 
-export function NewThreadDialog({initialWorkspace, initialDraft, purpose = "create", workspaceChoices = [], session, onCancel, onContinue}: {session?: BrowserFrontendSession; initialWorkspace: string; initialDraft?: NewThreadDraft; purpose?: "create" | "fork" | "workspace" | "resume" | "instructions"; workspaceChoices?: readonly string[]; onCancel: () => void; onContinue: (draft: NewThreadDraft) => void}) {
+export function NewThreadDialog({initialWorkspace, initialDraft, unsaved, purpose = "create", workspaceChoices = [], session, onCancel, onContinue}: {session?: BrowserFrontendSession; initialWorkspace: string; initialDraft?: NewThreadDraft; unsaved?: boolean; purpose?: "create" | "fork" | "workspace" | "resume" | "instructions"; workspaceChoices?: readonly string[]; onCancel: () => void; onContinue: (draft: NewThreadDraft) => void}) {
     const [browsing, setBrowsing] = useState(false);
     const dialog = useRef<HTMLElement>(null);
     const workspaceInput = useRef<HTMLInputElement>(null);
@@ -705,21 +704,31 @@ export function NewThreadDialog({initialWorkspace, initialDraft, purpose = "crea
     const [ephemeral, setEphemeral] = useState(initialDraft?.ephemeral ?? false);
     const resuming = purpose === "resume" || purpose === "instructions";
     const [replaceBase, setReplaceBase] = useState(initialDraft?.resumeBaseInstructions !== undefined);
-    const [replaceDeveloper, setReplaceDeveloper] = useState(initialDraft?.resumeDeveloperInstructions !== undefined || purpose === "instructions");
+    const [replaceDeveloper, setReplaceDeveloper] = useState(initialDraft?.resumeDeveloperInstructions !== undefined);
     const [error, setError] = useState("");
     useBrowserLayoutEffect(() => {
         const previous = typeof document === "undefined" ? null : document.activeElement as HTMLElement | null;
-        workspaceInput.current?.focus();
-        return () => { if (previous?.isConnected) previous.focus(); };
+        const first = workspaceInput.current ?? dialog.current?.querySelector<HTMLElement>("textarea:enabled, input:enabled");
+        first?.focus();
+
+        return () => {
+            if (previous?.isConnected) {
+                previous.focus();
+            }
+        };
     }, []);
     const submit = (event: FormEvent) => {
         event.preventDefault();
-        if (workspace.trim() === "") { setError("Enter the app-server workspace path."); workspaceInput.current?.focus(); return; }
-        onContinue({workspace: workspace.trim(), name: ephemeral ? "" : name.trim(), baseInstructions: baseInstructions.trim(),
-            developerInstructions: developerInstructions.trim(), ephemeral,
-            ...(resuming && replaceBase ? {resumeBaseInstructions: baseInstructions} : {}),
-            ...(resuming && replaceDeveloper ? {resumeDeveloperInstructions: developerInstructions} : {}),
-            ...(initialDraft?.projectId ? {projectId: initialDraft.projectId} : {}), ...(initialDraft?.sectionId ? {sectionId: initialDraft.sectionId} : {})});
+        if (purpose !== "instructions" && workspace.trim() === "") {
+            setError("Enter the app-server workspace path.");
+            workspaceInput.current?.focus();
+        } else {
+            onContinue({workspace: workspace.trim(), name: ephemeral ? "" : name.trim(), baseInstructions: baseInstructions.trim(),
+                developerInstructions, ephemeral,
+                ...(resuming && replaceBase ? {resumeBaseInstructions: baseInstructions} : {}),
+                ...(resuming && replaceDeveloper ? {resumeDeveloperInstructions: developerInstructions} : {}),
+                ...(initialDraft?.projectId ? {projectId: initialDraft.projectId} : {}), ...(initialDraft?.sectionId ? {sectionId: initialDraft.sectionId} : {})});
+        }
     };
     const keyDown = (event: React.KeyboardEvent<HTMLElement>) => {
         if (event.key === "Escape") { event.preventDefault(); onCancel(); return; }
@@ -732,15 +741,21 @@ export function NewThreadDialog({initialWorkspace, initialDraft, purpose = "crea
     };
     const title = purpose === "instructions" ? "Change developer instructions" : purpose === "resume" ? "Resume with options" : purpose === "workspace" ? "Change workspace…" : purpose === "fork" ? "Fork with options" : "New thread";
     return <div className="modal-backdrop"><section ref={dialog} className="new-thread-dialog" role="dialog" aria-modal="true" aria-labelledby="thread-options-title" onKeyDown={keyDown}>
-        <header><h2 id="thread-options-title">{title}</h2><p>{purpose === "workspace" ? `Thread: ${initialDraft?.name ?? ""}` : purpose === "fork" ? "Adjust the copied thread context." : "Set thread context."}</p><p>Workspace paths refer to the app-server filesystem.</p></header>
+        <header><h2 id="thread-options-title">{title}</h2><p>{purpose === "workspace" ? `Thread: ${initialDraft?.name ?? ""}` : purpose === "fork" ? "Adjust the copied thread context." : "Set thread context."}</p>{purpose !== "instructions" && <p>Workspace paths refer to the app-server filesystem.</p>}</header>
         <form onSubmit={submit}>
-            {resuming && <p>Current instruction text is unavailable. Select Replace to supply new text; an empty replacement clears it. Unchecked instructions are unchanged.</p>}
+            {resuming && <p>{unsaved ? "Applied but not saved. Continue unchanged to retry saving."
+                : initialDraft?.resumeDeveloperInstructions === undefined ? "No saved text. Select Replace to supply a complete set."
+                : "The latest complete set applies. Clear the editor to remove custom developer instructions."}</p>}
+            {purpose !== "instructions" && <>
             <label><span>{purpose === "workspace" ? "Proposed workspace" : "Workspace"}</span><input list={workspaceChoices.length ? "workspace-roots" : undefined} ref={workspaceInput} value={workspace} onChange={event => { setWorkspace(event.target.value); setError(""); }} placeholder="App-server directory path" /></label>
             {session && <button className="subtle-button" type="button" onClick={() => setBrowsing(true)}>Browse app-server…</button>}
             {workspaceChoices.length > 0 && <datalist id="workspace-roots">{workspaceChoices.map(path => <option key={path} value={path} />)}</datalist>}
+            </>}
             {purpose !== "workspace" && <>{!resuming && <label><span>Name</span><input value={name} disabled={ephemeral} onChange={event => setName(event.target.value)} placeholder="Optional thread name" /></label>}
+            {purpose !== "instructions" && <>
             {resuming && <label className="ephemeral-choice"><input type="checkbox" checked={replaceBase} onChange={event => setReplaceBase(event.target.checked)} /><span><strong>Replace base instructions</strong></span></label>}
             <label><span>Base instructions</span><textarea disabled={resuming && !replaceBase} value={baseInstructions} onChange={event => setBaseInstructions(event.target.value)} placeholder="Optional base instructions" /></label>
+            </>}
             {resuming && <label className="ephemeral-choice"><input type="checkbox" checked={replaceDeveloper} onChange={event => setReplaceDeveloper(event.target.checked)} /><span><strong>Replace developer instructions</strong></span></label>}
             <label><span>Developer instructions</span><textarea disabled={resuming && !replaceDeveloper} value={developerInstructions} onChange={event => setDeveloperInstructions(event.target.value)} placeholder="Optional developer instructions" /></label>
             {!resuming && <label className="ephemeral-choice"><input type="checkbox" checked={ephemeral} onChange={event => setEphemeral(event.target.checked)} /><span><strong>Temporary thread</strong><small>Temporary threads are not retained in normal Codex history.</small></span></label>}</>}
@@ -1868,7 +1883,7 @@ export function App({session}: {session: BrowserFrontendSession}) {
         const roots = member(session.model.projects.get(projectId ?? "")?.raw, "roots", []);
         return Array.isArray(roots) ? roots.map(root => stringMember(root, "path")) : [];
     };
-    const [optionsTarget, setOptionsTarget] = useState<(ThreadPresentationTarget & {purpose: "fork" | "workspace" | "resume" | "instructions"}) | null>(null);
+    const [optionsTarget, setOptionsTarget] = useState<(ThreadPresentationTarget & {purpose: "fork" | "workspace" | "resume" | "instructions"; history?: InstructionHistory; readError?: string}) | null>(null);
     const shell = useRef<HTMLDivElement>(null);
     const resizeStart = useRef<{x: number; width: number; side: "left" | "right"}>();
     const threadTrigger = useRef<HTMLButtonElement>(null);
@@ -1882,8 +1897,10 @@ export function App({session}: {session: BrowserFrontendSession}) {
     const activeOptionsTarget = optionsTarget
         && session.threadVisualKey(optionsTarget.threadId) === optionsTarget.presentationKey
         ? optionsTarget : null;
-    const retainedResume = activeOptionsTarget && (activeOptionsTarget.purpose === "resume" || activeOptionsTarget.purpose === "instructions")
-        ? session.resumeOptions(activeOptionsTarget.threadId) : {};
+    const editingInstructions = activeOptionsTarget?.purpose === "resume" || activeOptionsTarget?.purpose === "instructions";
+    const retainedResume = editingInstructions ? session.resumeOptions(activeOptionsTarget.threadId) : {};
+    const history = activeOptionsTarget?.history;
+    const developerText = history?.unsaved ?? retainedResume.developerInstructions ?? history?.text;
     const modalOpen = Boolean(activeDrawer || newThreadDialog || activeOptionsTarget);
     const closeDrawer = () => setDrawer(null);
     const requestNewThread = (draft?: NewThreadDraft) => { setGroupDraft(draft); closeDrawer(); setNewThreadDialog(true); };
@@ -1895,7 +1912,14 @@ export function App({session}: {session: BrowserFrontendSession}) {
         closeDrawer(); setOptionsTarget({...target, purpose: "workspace"});
     };
     const requestResumeOptions = (target: ThreadPresentationTarget, change: boolean) => {
-        closeDrawer(); setOptionsTarget({...target, purpose: change ? "instructions" : "resume"});
+        closeDrawer();
+        const pending = {...target, purpose: change ? "instructions" as const : "resume" as const};
+        setOptionsTarget(pending);
+        void session.instructionHistory(target.threadId, target.presentationKey).then(history => {
+            setOptionsTarget(current => current === pending ? {...pending, history} : current);
+        }).catch(error => {
+            setOptionsTarget(current => current === pending ? {...pending, readError: String(error)} : current);
+        });
     };
     const createNewThreadDraft = (draft: NewThreadDraft) => {
         session.beginNewThread(draft); setNewThreadDialog(false); closeDrawer();
@@ -1903,11 +1927,11 @@ export function App({session}: {session: BrowserFrontendSession}) {
     const forkThreadWithOptions = (draft: NewThreadDraft) => {
         if (activeOptionsTarget?.purpose === "resume" || activeOptionsTarget?.purpose === "instructions") {
             const options = {
-                ...(draft.workspace !== session.model.thread(activeOptionsTarget.threadId)?.cwd ? {cwd: draft.workspace} : {}),
-                ...(draft.resumeBaseInstructions !== undefined ? {baseInstructions: draft.resumeBaseInstructions} : {}),
-                ...(draft.resumeDeveloperInstructions !== undefined ? {developerInstructions: draft.resumeDeveloperInstructions} : {}),
+                ...(activeOptionsTarget.purpose === "resume" && draft.workspace !== session.model.thread(activeOptionsTarget.threadId)?.cwd ? {cwd: draft.workspace} : {}),
+                ...(activeOptionsTarget.purpose === "resume" && draft.resumeBaseInstructions !== undefined ? {baseInstructions: draft.resumeBaseInstructions} : {}),
+                ...(draft.resumeDeveloperInstructions !== undefined && (history?.unsaved !== undefined || history?.text !== draft.resumeDeveloperInstructions) ? {developerInstructions: draft.resumeDeveloperInstructions} : {}),
             };
-            session.resumeThread(activeOptionsTarget.threadId, options, activeOptionsTarget.presentationKey, activeOptionsTarget.purpose === "instructions");
+            session.resumeThread(activeOptionsTarget.threadId, options, activeOptionsTarget.presentationKey, activeOptionsTarget.purpose === "instructions", history?.id);
         } else if (activeOptionsTarget?.purpose === "workspace") {
             session.changeWorkspace(activeOptionsTarget.threadId, draft.workspace, activeOptionsTarget.presentationKey);
         } else if (activeOptionsTarget) {
@@ -2009,6 +2033,12 @@ export function App({session}: {session: BrowserFrontendSession}) {
         {activeDrawer === "inspector" && <Inspector session={session} inspection={inspection} onInspect={setInspection} drawer paneRef={inspectorDrawer} onClose={closeDrawer} />}
         {groupDialog && <GroupDialog session={session} {...groupDialog} onClose={() => setGroupDialog(current => current === groupDialog ? undefined : current)} />}
         {newThreadDialog && <NewThreadDialog session={session} {...(groupDraft ? {initialDraft: groupDraft} : {})} initialWorkspace="" workspaceChoices={projectWorkspaceRoots(groupDraft?.projectId)} onCancel={() => setNewThreadDialog(false)} onContinue={createNewThreadDraft} />}
-        {activeOptionsTarget && <NewThreadDialog session={session} workspaceChoices={projectWorkspaceRoots(session.model.thread(activeOptionsTarget.threadId)?.projectId)} purpose={activeOptionsTarget.purpose} initialWorkspace={session.model.thread(activeOptionsTarget.threadId)?.cwd ?? ""} initialDraft={activeOptionsTarget.purpose === "fork" ? session.forkDraft(activeOptionsTarget.threadId) : {workspace: retainedResume.cwd ?? session.model.thread(activeOptionsTarget.threadId)?.cwd ?? "", name: session.model.thread(activeOptionsTarget.threadId)?.title ?? "", baseInstructions: "", developerInstructions: "", ephemeral: false, ...(retainedResume.baseInstructions !== undefined ? {resumeBaseInstructions: retainedResume.baseInstructions} : {}), ...(retainedResume.developerInstructions !== undefined ? {resumeDeveloperInstructions: retainedResume.developerInstructions} : {})}} onCancel={() => setOptionsTarget(null)} onContinue={forkThreadWithOptions} />}
+        {editingInstructions && !history && <div className="modal-backdrop">
+            <section className="new-thread-dialog" role="dialog" aria-modal="true" aria-label="Developer instructions">
+                <p role="status">{activeOptionsTarget.readError ?? "Loading developer instructions…"}</p>
+                <button type="button" autoFocus onClick={() => setOptionsTarget(null)}>Cancel</button>
+            </section>
+        </div>}
+        {activeOptionsTarget && (!editingInstructions || history) && <NewThreadDialog session={session} unsaved={history?.unsaved !== undefined} workspaceChoices={projectWorkspaceRoots(session.model.thread(activeOptionsTarget.threadId)?.projectId)} purpose={activeOptionsTarget.purpose} initialWorkspace={session.model.thread(activeOptionsTarget.threadId)?.cwd ?? ""} initialDraft={activeOptionsTarget.purpose === "fork" ? session.forkDraft(activeOptionsTarget.threadId) : {workspace: retainedResume.cwd ?? session.model.thread(activeOptionsTarget.threadId)?.cwd ?? "", name: session.model.thread(activeOptionsTarget.threadId)?.title ?? "", baseInstructions: "", developerInstructions: "", ephemeral: false, ...(retainedResume.baseInstructions !== undefined ? {resumeBaseInstructions: retainedResume.baseInstructions} : {}), ...(developerText !== undefined ? {resumeDeveloperInstructions: developerText} : {})}} onCancel={() => setOptionsTarget(null)} onContinue={forkThreadWithOptions} />}
     </div>;
 }
