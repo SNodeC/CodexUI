@@ -95,7 +95,13 @@ namespace {
         std::vector<std::string> arguments;
         const auto heading = output.indexOf("\n\n");
         if (heading >= 0 && !output.contains('\0')) {
-            const auto command = output.mid(heading + 2).trimmed();
+            auto command = output.mid(heading + 2).trimmed();
+            // SNode.C 7.0.3 prefixes the displayed command with a shell prompt.
+            const QByteArray prompt("command@line:~/> ");
+            if (command.startsWith(prompt)) {
+                command.remove(0, prompt.size());
+            }
+
             wordexp_t words{};
             const int result = ::wordexp(command.constData(), &words, WRDE_NOCMD | WRDE_UNDEF);
             if (result == 0 && words.we_wordc > 0) {

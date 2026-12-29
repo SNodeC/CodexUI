@@ -2,7 +2,7 @@
   "schema": 2,
   "package": "codexui",
   "title": "CodexUI",
-  "releases": ">=0.3.0",
+  "releases": ">=0.8.0",
   "depends_on": [
     {
       "package": "aisuite",
@@ -30,19 +30,19 @@
       "libbluetooth-dev",
       "libmariadb-dev",
       "libncurses-dev",
-      "qt6-base-dev",
-      "libkf6sonnet-dev",
-      "sonnet6-plugins",
       "hunspell-en-us",
       "hunspell-de-at",
       "libgit2-dev",
       "python3",
       "xvfb",
-      "xauth"
+      "xauth",
+      "xz-utils"
     ],
     "rpm": [
       "cmake",
       "gcc-c++",
+      "cpio",
+      "curl",
       "make",
       "pkgconf-pkg-config",
       "openssl-devel",
@@ -60,9 +60,66 @@
       "libgit2-devel",
       "python3",
       "xorg-x11-server-Xvfb",
-      "xorg-x11-xauth"
+      "xorg-x11-xauth",
+      "tar",
+      "xz"
     ],
-    "openwrt": []
+    "openwrt": [],
+    "deb@debian-trixie": [
+      "qt6-base-dev",
+      "libkf6sonnet-dev",
+      "sonnet6-plugins"
+    ],
+    "deb@debian-forky": [
+      "qt6-base-dev",
+      "libkf6sonnet-dev",
+      "sonnet6-plugins"
+    ],
+    "deb@debian-sid": [
+      "qt6-base-dev",
+      "libkf6sonnet-dev",
+      "sonnet6-plugins"
+    ],
+    "deb@ubuntu-resolute": [
+      "qt6-base-dev",
+      "libkf6sonnet-dev",
+      "sonnet6-plugins"
+    ],
+    "deb@raspberrypios-trixie": [
+      "qt6-base-dev",
+      "libkf6sonnet-dev",
+      "sonnet6-plugins"
+    ],
+    "deb@raspberrypios-bookworm": [
+      "libarchive-tools",
+      "libhunspell-dev",
+      "libgl-dev",
+      "libegl-dev",
+      "libopengl-dev",
+      "libvulkan-dev",
+      "libfontconfig1",
+      "libfreetype6",
+      "libglib2.0-0",
+      "libx11-xcb1",
+      "libxcb-cursor0",
+      "libxcb-icccm4",
+      "libxcb-image0",
+      "libxcb-keysyms1",
+      "libxcb-randr0",
+      "libxcb-render-util0",
+      "libxcb-shape0",
+      "libxcb-sync1",
+      "libxcb-xkb1",
+      "libxkbcommon-x11-0",
+      "libsm6",
+      "libwayland-cursor0",
+      "libwayland-egl1",
+      "libgtk-3-0",
+      "libbrotli1",
+      "libzstd1",
+      "libdbus-1-3",
+      "fonts-dejavu-core"
+    ]
   },
   "targets": [
     "debian-trixie-amd64",
@@ -80,6 +137,7 @@
     "fedora-43-aarch64",
     "fedora-44-x86_64",
     "fedora-44-aarch64",
+    "raspberrypios-bookworm-arm64",
     "raspberrypios-trixie-arm64"
   ]
 }

@@ -44,7 +44,10 @@ find_package(
 find_package(
     snodec 7.0.0 CONFIG QUIET COMPONENTS net-rc-stream-legacy net-rc-stream-tls
 )
-find_package(Qt6 6.6 REQUIRED COMPONENTS Widgets Network)
+if(CODEXUI_BOOKWORM_SDK)
+    list(PREPEND CMAKE_PREFIX_PATH "${CODEXUI_BOOKWORM_SDK}")
+endif()
+find_package(Qt6 6.7 REQUIRED COMPONENTS Widgets Network)
 find_package(KF6Sonnet 6.13 REQUIRED)
 # Package upgrades can preserve header timestamps. Keep all Qt consumers on the
 # same header version by making that version part of their compilation command.

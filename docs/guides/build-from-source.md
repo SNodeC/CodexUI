@@ -10,7 +10,7 @@
 
 ### Prerequisites
 
-Native source builds are supported on Linux. The native build requires KF6 Sonnet 6.13+ and a C++20 toolchain, CMake 3.20+, Ninja, Qt 6.6+ Widgets (the installed Qt version must satisfy that minimum), pkg-config, nlohmann_json 3.11+, libgit2 development files, and compatible **SNode.C** and **AISuite** CMake installations. Their source checkouts and build directories are independent of CodexUI; CMake discovers their installed packages through `CMAKE_PREFIX_PATH`. On Debian/Ubuntu, development packages include `nlohmann-json3-dev`, `libgit2-dev`, `qt6-base-dev` and `libkf6sonnet-dev` (plus your toolchain/build tools). Check the installed Qt version with `pkg-config --modversion Qt6Widgets`: the package name alone does not guarantee Qt 6.6+. Use a distribution/toolchain providing that minimum rather than bypassing CMake's check.
+Native source builds are supported on Linux. The native build requires KF6 Sonnet 6.13+ and a C++20 toolchain, CMake 3.20+, Ninja, Qt 6.7+ Widgets and Network, pkg-config, nlohmann_json 3.11+, libgit2 development files, and compatible **SNode.C** and **AISuite** CMake installations. Their source checkouts and build directories are independent of CodexUI; CMake discovers their installed packages through `CMAKE_PREFIX_PATH`. On Debian/Ubuntu, development packages include `nlohmann-json3-dev`, `libgit2-dev`, `qt6-base-dev` and `libkf6sonnet-dev` (plus your toolchain/build tools). Check the installed Qt version with `pkg-config --modversion Qt6Widgets`. The client uses [font features introduced in Qt 6.7](https://doc.qt.io/qt-6/qfont.html#setFeature) for tabular numbers.
 
 Prompt spelling requires a Sonnet runtime backend and dictionaries, separately from the development headers. On Debian, install `sonnet6-plugins` plus language packages such as `hunspell-en-us` and `hunspell-de-at`. The checker uses Sonnet's resolved default language; its context menu shows the effective language or unavailability and offers the installed dictionaries. Custom Sonnet installations can be supplied through `CMAKE_PREFIX_PATH` alongside the other dependency prefixes.
 
@@ -19,6 +19,23 @@ Spelling starts enabled. Use the prompt's standard context menu to choose a corr
 Build [SNode.C](https://github.com/SNodeC/snode.c#banner) and [AISuite](https://github.com/SNodeC/AISuite#banner) from their default branches. AISuite must export `AISuite::OpenAICodex`. Running the application also requires a configured Codex app-server through `codex-bridge`.
 
 The native build also produces `codex-manager`. Building the manager tests requires a Python 3 interpreter. At runtime, managed profiles need a systemd user manager and `flock`, plus SSH for remote supervision; full data deletion requires Linux and Python 3.11+ on each target host. See the [profile-manager guide](profile-manager.md) for required bridge/client executables and deployment choices.
+
+### Raspberry Pi OS Bookworm ARM64
+
+Bookworm's Qt 6.4 and Qt 5 based Sonnet cannot supply the accessibility, font and spelling APIs used by the desktop client. The ARM64 build combines Bookworm's libgit2 and Hunspell with a private Qt 6.7.3 and KF6 Sonnet 6.13.0 installation. Its libraries and X11, Wayland and spelling plugins stay under `lib/codexui` in the installation prefix. System Qt and KDE applications keep their existing libraries. Install dictionaries through the distribution as usual, for example `sudo apt install hunspell-de-at`. On minimal desktops, `fonts-wqy-microhei` supplies the fullwidth plus symbol used by the manager.
+
+For a source build, install the common `deb` and additional `deb@raspberrypios-bookworm` build dependencies in [ci/packages.json](../../ci/packages.json), plus `curl`, `ca-certificates` and the SNode.C and AISuite SDKs. Run the following in a CodexUI checkout on ARM64. The helper verifies the pinned downloads and builds Sonnet against the private Qt. Keep its directory inside the separate build directory.
+
+```sh
+build="$HOME/build/codexui-bookworm"
+sh ci/package/bookworm.sh "$build/desktop"
+cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
+  -DCODEXUI_BOOKWORM_SDK="$build/desktop/6.7.3/gcc_arm64" \
+  -DCODEXUI_INSTALL_WEB=OFF
+cmake --build "$build" --parallel
+```
+
+This example builds the desktop applications and manager assets. Use the combined install options below to include the separate browser client.
 
 ### Configure and build
 

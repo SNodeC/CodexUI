@@ -12,9 +12,41 @@ set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "aisuite, sonnet6-plugins")
+if(CODEXUI_BOOKWORM_SDK)
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS
+        ".${CMAKE_INSTALL_PREFIX}/lib/codexui/lib"
+    )
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS
+        "aisuite, hunspell-en-us | hunspell-dictionary"
+    )
+    set_target_properties(
+        codex-ui codex-manager PROPERTIES INSTALL_RPATH
+                                          "$ORIGIN/../lib/codexui/lib"
+    )
+    install(
+        DIRECTORY "${CODEXUI_BOOKWORM_SDK}/lib/"
+        DESTINATION lib/codexui/lib
+        FILES_MATCHING
+        REGEX
+            "/lib(Qt6(Core|DBus|Gui|Network|OpenGL|Svg|WaylandClient|WaylandEglClientHwIntegration|Widgets|WlShellIntegration|XcbQpa)|KF6SonnetCore|icu(data|i18n|uc))[.]so[.][0-9.]+$"
+        PATTERN "cmake" EXCLUDE
+    )
+    install(
+        DIRECTORY "${CODEXUI_BOOKWORM_SDK}/plugins/"
+        DESTINATION lib/codexui/plugins
+        FILES_MATCHING
+        REGEX
+            "/(iconengines|imageformats|kf6/sonnet|networkinformation|platforminputcontexts|platformthemes|tls|wayland-[^/]+|xcbglintegrations)/[^/]+[.]so$"
+        REGEX "/platforms/libq(xcb|wayland-egl|wayland-generic|offscreen)[.]so$"
+    )
+    install(DIRECTORY "${CODEXUI_BOOKWORM_SDK}/notices"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/codexui"
+    )
+else()
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "aisuite, sonnet6-plugins")
+endif()
 set(CPACK_RPM_PACKAGE_REQUIRES "aisuite, kf6-sonnet-hunspell")
-set(CPACK_RPM_PACKAGE_LICENSE "MIT AND LGPL-3.0-or-later")
+set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later OR MIT")
 set(CPACK_RPM_PACKAGE_RELEASE 1)
 set(CPACK_RPM_PACKAGE_RELEASE_DIST OFF)
 set(CPACK_RPM_PACKAGE_RELOCATABLE OFF)
