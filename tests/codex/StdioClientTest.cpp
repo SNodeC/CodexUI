@@ -11,6 +11,7 @@
 // Parse SNode.C's emit() declaration before Qt defines the emit macro.
 // clang-format off
 #include <utils/Config.h>
+#include <utils/SubCommand.h>
 // clang-format on
 #include <QCoreApplication>
 #include <QDir>
@@ -24,6 +25,7 @@
 #include <compare>
 #include <core/SNodeC.h>
 #include <csignal>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -43,6 +45,7 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#include <wordexp.h>
 
 namespace {
     using namespace codexui::codex;
@@ -84,6 +87,26 @@ namespace {
             std::cerr << "FAILED: " << message << '\n';
         }
         return condition;
+    }
+
+    // The native display separates its heading from a shell command. Read the
+    // arguments, including line continuations, without allowing command substitution.
+    std::vector<std::string> displayedArguments(const QByteArray& output) {
+        std::vector<std::string> arguments;
+        const auto heading = output.indexOf("\n\n");
+        if (heading >= 0 && !output.contains('\0')) {
+            const auto command = output.mid(heading + 2).trimmed();
+            wordexp_t words{};
+            const int result = ::wordexp(command.constData(), &words, WRDE_NOCMD | WRDE_UNDEF);
+            if (result == 0 && words.we_wordc > 0) {
+                arguments.assign(words.we_wordv, words.we_wordv + words.we_wordc);
+            }
+            if (result == 0 || result == WRDE_NOSPACE) {
+                ::wordfree(&words);
+            }
+        }
+
+        return arguments;
     }
 
     bool run(const QString& mode, const QString& ui) {
@@ -202,11 +225,14 @@ namespace {
                 ok &= send(RuntimeActionKind::ConfigureConnection, {{"transport", Value("stdio")}});
                 ok &= check(await([&] {
                                 return notice == "Invalid connection settings" && state["settings"]["selected"] == "unix";
-                            }) && !QFile::exists(marker),
+                            }) &&
+                                !QFile::exists(marker),
                             "a missing command leaves the existing selection intact");
                 ok &= send(RuntimeActionKind::ConfigureConnection,
-                           {{"transport", Value("stdio")}, {"command", Value(command.toStdString())},
-                            {"termTimeout", Value(0.5)}, {"killTimeout", Value(0.25)}});
+                           {{"transport", Value("stdio")},
+                            {"command", Value(command.toStdString())},
+                            {"termTimeout", Value(0.5)},
+                            {"killTimeout", Value(0.25)}});
             }
             ok &= check(await(connected), "bridge identity arrives through stdio");
             pid = state.value("connectionId", "");
@@ -224,7 +250,8 @@ namespace {
                 ok &= send(RuntimeActionKind::Reconnect);
                 ok &= check(await([&] {
                                 return connected() && state.value("connectionId", "") != pid;
-                            }) && !QFile::exists(config) && reaped(pid),
+                            }) &&
+                                !QFile::exists(config) && reaped(pid),
                             "managed reconnect uses the same invocation and rejects configuration export");
                 pid = state.value("connectionId", "");
             } else if (mode == "standalone") {
@@ -234,14 +261,41 @@ namespace {
                             }),
                             "saving the active native configuration does not interrupt the connection");
                 QProcess inspect;
-                inspect.start(ui, {"--command-line", "--config-file", config});
+                inspect.start(ui, {"--command-line=standard", "--config-file", config});
                 const bool finished = inspect.waitForFinished();
-                const auto output = inspect.readAllStandardOutput();
-                ok &= check(finished && (inspect.exitCode() == 0 || inspect.exitCode() == 2) &&
-                                output.contains("codex-ui-stdio --disabled=false") && output.contains("codex-ui-unix --disabled=true") &&
-                                output.contains("remote --exec") && output.contains(program.toUtf8()) &&
-                                output.contains("--kill-timeout 0.25") && !output.contains("--managed"),
-                            "a fresh native parser restores the selection, private command and stop settings without a managed flag");
+                ok &= check(finished && inspect.exitStatus() == QProcess::NormalExit && inspect.exitCode() == 0,
+                            "the native parser completes inspection");
+
+                const auto saved = displayedArguments(inspect.readAllStandardOutput());
+                const std::vector<std::string> selection{
+                    ui.toStdString(), "codex-ui-unix", "--disabled=true", "codex-ui-stdio", "--disabled=false", "remote"};
+                // Exactly three pairs must follow this selection. Each required key
+                // must supply its own value, in any order within the remote section.
+                const bool scoped = saved.size() == selection.size() + 6 && std::equal(selection.begin(), selection.end(), saved.begin());
+                ok &= check(scoped, "the native parser restores the executable, selection and remote scope without a managed flag");
+
+                std::vector<std::string> child;
+                double term = 0;
+                double kill = 0;
+                if (scoped) {
+                    for (std::size_t i = selection.size(); i < saved.size(); i += 2) {
+                        const auto& value = saved[i + 1];
+                        if (saved[i] == "--exec") {
+                            // The stdio launcher splits this single argument without a shell.
+                            child = utils::SubCommand::splitArguments(value);
+                        } else if (saved[i] == "--term-timeout") {
+                            term = QByteArray::fromStdString(value).toDouble();
+                        } else if (saved[i] == "--kill-timeout") {
+                            kill = QByteArray::fromStdString(value).toDouble();
+                        }
+                    }
+                }
+
+                ok &= check(term == 0.5 && kill == 0.25, "the native parser restores both stop settings");
+                ok &= check(
+                    child ==
+                        std::vector<std::string>{program.toStdString(), "--peer", mode.toStdString(), marker.toStdString(), "$HOME ; *"},
+                    "the child argv preserves the executable, mode, marker and literal argument");
                 const auto shared = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther;
                 ok &= check(!(QFile::permissions(config) & shared), "saved private commands are accessible only to their owner");
             } else if (mode == "lifecycle") {
