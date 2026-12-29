@@ -46,6 +46,10 @@ with tempfile.TemporaryDirectory() as directory:
     if expected != actual:
         raise SystemExit(f"Missing {expected - actual}, unexpected {actual - expected}")
 
+    for line in dynamic.splitlines():
+        if ("RUNPATH" in line or "RPATH" in line) and "/tmp/" in line:
+            raise SystemExit(f"Build path in package {line}")
+
     if target["id"] == "raspberrypios-bookworm-arm64":
         if any(dep.strip().startswith(("libqt6", "libkf6", "sonnet6")) for dep in requires):
             raise SystemExit("Private desktop runtime depends on system Qt or Sonnet")
@@ -53,6 +57,3 @@ with tempfile.TemporaryDirectory() as directory:
         for path in ["platforms/libqxcb.so", "platforms/libqwayland-generic.so", "kf6/sonnet/sonnet_hunspell.so"]:
             if not (plugins / path).is_file():
                 raise SystemExit(f"Missing desktop plugin {path}")
-        for line in dynamic.splitlines():
-            if ("RUNPATH" in line or "RPATH" in line) and "/tmp/" in line:
-                raise SystemExit(f"Build path in package {line}")
