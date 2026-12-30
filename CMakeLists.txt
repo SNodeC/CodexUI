@@ -46,6 +46,12 @@ find_package(
 )
 if(CODEXUI_BOOKWORM_SDK)
     list(PREPEND CMAKE_PREFIX_PATH "${CODEXUI_BOOKWORM_SDK}")
+    # Keep Qt and Sonnet available to build-tree tools and tests without
+    # exporting the SDK through SNode.C's automatic install search paths.
+    list(APPEND CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES
+         "${CODEXUI_BOOKWORM_SDK}/lib"
+    )
+    list(APPEND CMAKE_BUILD_RPATH "${CODEXUI_BOOKWORM_SDK}/lib")
 endif()
 find_package(Qt6 6.7 REQUIRED COMPONENTS Widgets Network)
 find_package(KF6Sonnet 6.13 REQUIRED)

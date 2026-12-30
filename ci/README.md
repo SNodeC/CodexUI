@@ -1,10 +1,12 @@
 # Repository-owned package builds
 
-CodexUI releases starting at 0.8.0 require AISuite 4.0.0 or a later 4.x release and SNode.C 7.0.0 or a later 7.x release. The major versions requested by CMake match the dependency ranges in `packages.json`.
+Distribution builds after CodexUI 0.8.0 require AISuite 4.x newer than 4.0.0 and SNode.C 7.x. These lower bounds exclude the sources that predate the private Bookworm desktop kit and the component-specific AISuite packages. The major versions requested by CMake match the dependency ranges in `packages.json`.
 
 The chain checks out tagged source and submodules into `SOURCE_DIR` and independent CI assets into `CI_DIR`. The native hook selects `$CI_DIR/package/config.cmake`, shared with local CPack. Core-ci checks the declaration's compatibility ranges while planning. In distribution packages the manager's AISuite commands and directly imported SNode.C modules match the exact versions and revisions from `DEPENDENCIES_JSON`. CPack uses Debian shlibs records when available and adds explicit module bindings for RPM and unpackaged SDKs. Local CPack runs also work without wave variables.
 
 The Debian package also binds `snodec-jsonrpc` explicitly. The SNode.C 7.0.3 and 7.0.4 `snodec-mcp` DEBs omit it from `Depends`, although the module imports `libsnodec-jsonrpc.so.7.0`. Revisit this binding once all supported SNode.C DEBs supply that dependency.
+
+DEB and RPM packages suggest the optional profile manager tools. Managed profiles need a systemd user manager and `flock` on the managed host. Remote supervision needs an SSH client on the desktop. Full profile data deletion requires Python 3.11 or later on the managed host. Installing the desktop client alone does not start any services.
 
 The hook builds the browser client with a checksum-pinned Node.js 22 toolchain and the frozen AISuite frontend SDK. It tests and installs the production assets alongside the manager web assets, desktop client and manager. All supported transports are required. The post-build check compares the actual archive against both executables' ELF imports, frozen revisions, transport requirements and installed assets. The standalone browser release workflow retains its own qualification gates.
 
