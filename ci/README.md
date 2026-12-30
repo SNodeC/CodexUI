@@ -1,6 +1,6 @@
 # Repository-owned package builds
 
-Distribution builds after CodexUI 0.8.0 require AISuite 4.x newer than 4.0.0 and SNode.C 7.x. These lower bounds exclude the sources that predate the private Bookworm desktop kit and the component-specific AISuite packages. The major versions requested by CMake match the dependency ranges in `packages.json`.
+CodexUI releases starting at 0.8.0 require AISuite 4.0.0 or a later 4.x release and SNode.C 7.0.0 or a later 7.x release. The major versions requested by CMake match the dependency ranges in `packages.json`.
 
 The chain checks out tagged source and submodules into `SOURCE_DIR` and independent CI assets into `CI_DIR`. The native hook selects `$CI_DIR/package/config.cmake`, shared with local CPack. Core-ci checks the declaration's compatibility ranges while planning. In distribution packages the manager's AISuite commands and directly imported SNode.C modules match the exact versions and revisions from `DEPENDENCIES_JSON`. CPack uses Debian shlibs records when available and adds explicit module bindings for RPM and unpackaged SDKs. Local CPack runs also work without wave variables.
 
