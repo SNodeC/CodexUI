@@ -1167,7 +1167,7 @@ private slots:
         p.frontend.select("stdio");
         p.uiExecutable = CODEXMANAGER_UI_EXECUTABLE;
         p.probeExecutable = tools.dir.filePath("no readiness probe");
-        p.bridgeExecutable = tools.dir.filePath("bridge with ' and \" and $HOME");
+        p.bridgeExecutable = tools.dir.filePath("bridge with ' and \" and $HOME and ${HOME}");
         p.bridgeConfig = tools.dir.filePath("my bridge.conf");
         p.appServerExecutable = tools.dir.filePath("app server's fixture");
         p.codexHome = tools.dir.filePath("home with spaces");
@@ -1194,6 +1194,7 @@ private slots:
             launched.push_back(value.toString());
         }
         QCOMPARE(launched, serviceStart(plan.ui).arguments);
+        QVERIFY(!launched.contains("--expand-environment=no"));
         QVERIFY(!manager->ready());
         QProcess ui;
         auto env = QProcessEnvironment::systemEnvironment();
@@ -1207,6 +1208,9 @@ private slots:
         ui.setProcessChannelMode(QProcess::MergedChannels);
         auto command = launched.mid(launched.indexOf("--") + 1);
         const auto program = command.takeFirst();
+        QVERIFY(command.join(' ').contains("$$HOME and $${HOME}"));
+        // The fixture starts the process directly, without systemd's literal dollar expansion.
+        command.replaceInStrings("$$", "$");
         ui.start(program, command);
         QVERIFY(ui.waitForStarted());
         auto stopUi = qScopeGuard([&] {
@@ -1392,7 +1396,7 @@ private slots:
         QVERIFY(directory.isValid());
         auto profile = Profile::create();
         profile.provider.select(provider, true);
-        profile.codexHome = directory.filePath("home with spaces");
+        profile.codexHome = directory.filePath("home with spaces and ${HOME}");
         QVERIFY(QDir().mkpath(profile.codexHome));
         auto& executable = provider == "stdio" ? profile.bridgeExecutable : profile.appServerExecutable;
         executable = directory.filePath("service with spaces");
@@ -1408,7 +1412,9 @@ private slots:
         const auto plan = LaunchPlan::forProfile(profile);
         const auto& owner = plan.backends.first();
         const auto service = serviceStart(owner);
-        const auto invocation = service.arguments.mid(service.arguments.indexOf("--") + 1);
+        auto invocation = service.arguments.mid(service.arguments.indexOf("--") + 1);
+        QVERIFY(invocation.contains(directory.filePath("home with spaces and $${HOME}/.codexmanager-runtime.lock")));
+        invocation.replaceInStrings("$$", "$");
         const auto manual = owner.launchCommand();
         QCOMPARE(invocation, QStringList{manual.program} + manual.arguments);
         QCOMPARE(invocation.count(executable), 1);

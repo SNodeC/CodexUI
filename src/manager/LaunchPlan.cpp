@@ -127,16 +127,16 @@ namespace codexui::manager {
                          "--description=CodexManager " + c.unit,
                          "--property=KillMode=mixed",
                          "--property=TimeoutStopSec=15s"};
-        if (c.name == "CodexUI") {
-            args << "--expand-environment=no";
-        }
         if (!c.command.workingDirectory.isEmpty()) {
             args << "--working-directory=" + c.command.workingDirectory;
         }
         for (auto i = c.command.environment.cbegin(); i != c.command.environment.cend(); ++i) {
             args << "--setenv=" + i.key() + '=' + i.value();
         }
-        const auto launch = c.launchCommand();
+
+        // Pass literal arguments through systemd's ExecStart expansion, including on Bookworm.
+        auto launch = c.launchCommand();
+        launch.arguments.replaceInStrings("$", "$$");
         args << "--" << launch.program << launch.arguments;
         return onHost(c.host, {"systemd-run", args, {}, {}});
     }
