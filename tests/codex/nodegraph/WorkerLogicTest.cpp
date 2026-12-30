@@ -2566,41 +2566,45 @@ void historyRemovalRecoveryPreservesAuthority() {
 
 } // namespace
 
-int main() {
-  protocolUpdatesPublishForUnlockedReads();
-  connectionStateAndGenerationsStayCurrent();
-  stateNeutralMessagesDoNotWakeQt();
-  hydrationReadinessIsCurrentGraphState();
-  hydrationCompletionUsesExactOperationAuthority();
-  hydrationCompletionWorkIsIndependentOfRetainedItems();
-  graphNotificationSaturationCoalesces();
-  uiDetachAcknowledgementIsRevisionNeutral();
-  authoritativeUiStateSurvivesQueueSaturation();
-  reverseInteractionResolutionUpdatesTheGraph();
-  threadActivityAndPromptOrderingStayInTheGraph();
-  localPromptsAreGraphNodesAndDispatchPerThread();
-  lateStartResultKeepsProviderItemOrder();
-  earlyMaterializationWaitsForTheExactRequestResult();
-  turnStartResultMakesTheAcceptedTurnActiveBeforeQueueAdvance();
-  combinedResultsPublishOneAtomicGraphChange();
-  deletingAnAdmittedPromptPreservesExplicitRecovery();
-  activeAgentChildrenAreCurrentAndDeduplicated();
-  inactiveThreadStartsInsteadOfSteeringStaleHistory();
-  stalePromptTargetsRetainAuthoredInputInRecoveryNodes();
-  recoveryOnlyTargetsCannotDispatchAndRetainAuthoredInput();
-  failedHydrationTargetsRetainAuthoredInput();
-  firstPromptCreatesAndMigratesOneDraftThread();
-  creationCorrelationSharesExactlyOneDraft();
-  providerGenerationResetIsAtomicAndKeepsOnlyRecoveryPrompts();
-  providerTurnErrorsKeepTheirAuthoritativeNotice();
-  workerStoppedDeliveryIsExplicit();
-  historyRemovalEligibilityUsesGraphAuthority();
-  historyRemovalRecoveryPreservesAuthority();
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--performance") {
+        hydrationCompletionWorkIsIndependentOfRetainedItems();
+    } else {
+        protocolUpdatesPublishForUnlockedReads();
+        connectionStateAndGenerationsStayCurrent();
+        stateNeutralMessagesDoNotWakeQt();
+        hydrationReadinessIsCurrentGraphState();
+        hydrationCompletionUsesExactOperationAuthority();
+        graphNotificationSaturationCoalesces();
+        uiDetachAcknowledgementIsRevisionNeutral();
+        authoritativeUiStateSurvivesQueueSaturation();
+        reverseInteractionResolutionUpdatesTheGraph();
+        threadActivityAndPromptOrderingStayInTheGraph();
+        localPromptsAreGraphNodesAndDispatchPerThread();
+        lateStartResultKeepsProviderItemOrder();
+        earlyMaterializationWaitsForTheExactRequestResult();
+        turnStartResultMakesTheAcceptedTurnActiveBeforeQueueAdvance();
+        combinedResultsPublishOneAtomicGraphChange();
+        deletingAnAdmittedPromptPreservesExplicitRecovery();
+        activeAgentChildrenAreCurrentAndDeduplicated();
+        inactiveThreadStartsInsteadOfSteeringStaleHistory();
+        stalePromptTargetsRetainAuthoredInputInRecoveryNodes();
+        recoveryOnlyTargetsCannotDispatchAndRetainAuthoredInput();
+        failedHydrationTargetsRetainAuthoredInput();
+        firstPromptCreatesAndMigratesOneDraftThread();
+        creationCorrelationSharesExactlyOneDraft();
+        providerGenerationResetIsAtomicAndKeepsOnlyRecoveryPrompts();
+        providerTurnErrorsKeepTheirAuthoritativeNotice();
+        workerStoppedDeliveryIsExplicit();
+        historyRemovalEligibilityUsesGraphAuthority();
+        historyRemovalRecoveryPreservesAuthority();
+    }
 
-  if (failures != 0) {
-    std::cerr << failures << " worker logic assertion(s) failed\n";
-    return EXIT_FAILURE;
-  }
-  std::cout << "codexui worker logic tests passed\n";
-  return EXIT_SUCCESS;
+    if (failures != 0) {
+        std::cerr << failures << " worker logic assertion(s) failed\n";
+    } else {
+        std::cout << "codexui worker logic tests passed\n";
+    }
+
+    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -17,4 +17,4 @@ export PATH="$PWD/$node/bin:$PATH" npm_config_cache="$PWD/npm"
 cmake -S "$SOURCE_DIR/web/cmake" -B .
 cmake --build . --target codexui-web-dependencies
 npm --prefix web run build:app
-npm --prefix web test
+npm --prefix web run test:packaging

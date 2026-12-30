@@ -98,7 +98,7 @@ target_link_libraries(
 )
 install(TARGETS codex-manager RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-if(BUILD_TESTING)
+if(BUILD_PACKAGING_TESTS OR BUILD_DEVELOPMENT_TESTS)
     add_subdirectory(
         ${PROJECT_SOURCE_DIR}/tests/manager ${CMAKE_CURRENT_BINARY_DIR}/tests
     )

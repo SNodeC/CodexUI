@@ -2762,22 +2762,26 @@ bool testInspectorIncrementalAuthorityMatchesFinalGraph() {
 
 } // namespace
 
-int main() {
-  bool passed = true;
-  passed &= testValue();
-  passed &= testInsertionLookupAndOrder();
-  passed &= testAtomicStateRelationsAndNoOp();
-  passed &= testStructuralChangeRevision();
-  passed &= testAuthoritativeOrderingReplacement();
-  passed &= testOrderedChildIndexTracksEveryTopologyMutation();
-  passed &= testRemovalLifetimeAndRetirement();
-  passed &= testRetirementSlotsAndExactIncarnations();
-  passed &= testIncomingRelationIndexTracksEveryMutation();
-  passed &= testMisuseRejection();
-  passed &= testBatchRemovalIsAtomicAndApproximatelyLinear();
-  passed &= testInspectorAgentTailAppendIsIncremental();
-  passed &= testInspectorIndexWorkIsBoundedByChangedDependencies();
-  passed &= testInspectorStructuralImpactsStayExact();
-  passed &= testInspectorIncrementalAuthorityMatchesFinalGraph();
-  return passed ? 0 : 1;
+int main(int argc, char** argv) {
+    bool passed = true;
+    if (argc == 2 && std::string_view(argv[1]) == "--performance") {
+        passed &= testBatchRemovalIsAtomicAndApproximatelyLinear();
+        passed &= testInspectorAgentTailAppendIsIncremental();
+        passed &= testInspectorIndexWorkIsBoundedByChangedDependencies();
+    } else {
+        passed &= testValue();
+        passed &= testInsertionLookupAndOrder();
+        passed &= testAtomicStateRelationsAndNoOp();
+        passed &= testStructuralChangeRevision();
+        passed &= testAuthoritativeOrderingReplacement();
+        passed &= testOrderedChildIndexTracksEveryTopologyMutation();
+        passed &= testRemovalLifetimeAndRetirement();
+        passed &= testRetirementSlotsAndExactIncarnations();
+        passed &= testIncomingRelationIndexTracksEveryMutation();
+        passed &= testMisuseRejection();
+        passed &= testInspectorStructuralImpactsStayExact();
+        passed &= testInspectorIncrementalAuthorityMatchesFinalGraph();
+    }
+
+    return passed ? 0 : 1;
 }

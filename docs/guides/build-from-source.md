@@ -73,14 +73,18 @@ Run `codex-ui --help` from the installed prefix to check executable and shared-l
 
 ## Quality and development
 
-Install Xvfb and `xauth`, then run native checks in the documented isolated environment:
+Native tests are opt-in. `BUILD_PACKAGING_TESTS` selects the functional tests used for distribution builds. `BUILD_DEVELOPMENT_TESTS` selects additional development checks, including workload benchmarks and manager integration. Both options default to `OFF`. Enable both to run the full suite.
+
+Install Xvfb and `xauth`. Development checks also need Qt Test and `codex-bridge` on the executable search path. The manager browser test is registered when CMake finds Node.js and Chrome or Chromium. To run both groups in the documented isolated environment, reconfigure the native build as follows.
 
 ```sh
+cmake -S . -B build -DBUILD_PACKAGING_TESTS=ON -DBUILD_DEVELOPMENT_TESTS=ON
+cmake --build build --parallel 14
 xvfb-run -a env QT_QPA_PLATFORM=offscreen \
   ctest --test-dir build --output-on-failure --parallel 14
 ```
 
-The repository includes shared native/browser presentation fixtures, native interaction and geometry checks, and workload benchmarks. Selected native suites exercise DPR **1.0, 1.25, 1.5 and 2.0**. CI's accepted elapsed-time policy reports timing overruns; correctness and work-count checks remain enforced.
+The repository includes shared native/browser presentation fixtures, native interaction and geometry checks, and workload benchmarks. Selected native suites exercise DPR **1.0, 1.25, 1.5 and 2.0**. Use `ctest -L performance` in the same environment to select benchmarks. Distribution builds keep completion timeouts and exclude elapsed-time comparisons.
 
 The [interactive qualification inventory](../qualification/native-test-suite.md#banner) defines the wider visual and UX acceptance scope. Its [execution record](../qualification/native-results-2026-09-27.md#banner) remains incomplete: a green CI run is not a claim of complete desktop, accessibility or hardware touchpad qualification.
 

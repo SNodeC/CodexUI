@@ -5510,60 +5510,64 @@ void revertBoundariesFenceOldHistoryAndCoalesceNotifications() {
 
 } // namespace
 
-int main() {
-  catalogIsComplete();
-  groupedListsPreserveInterveningAssignments();
-  everyKnownMethodDispatches();
-  nestedEntitiesAndStreamsStayCurrent();
-  streamedTextIsBoundedAndReportsOmission();
-  longStreamingDeltasStayBoundedInStateAndCost();
-  activeTurnRelationTracksLifecycle();
-  effectiveThreadSettingsConvergeAcrossWireShapes();
-  threadItemPagesMaintainScopedContainmentAndOrder();
-  scopedProviderIdentityCannotCrossParents();
-  rootOrderAndThreadHierarchyAreExplicit();
-  inspectorIndexFollowsProtocolIngestionOrder();
-  agentChildAggregatesTrackEveryReferencingItem();
-  metadataOnlyReadsAndSparseListsPreserveThreadState();
-  forkRelationsFollowTheCurrentSource();
-  semanticDeltasAndHydratedOrderStayCurrent();
-  realtimeNotificationsMaintainOneCurrentSession();
-  hookRunsKeepNestedIdentityAndCurrentOwnership();
-  graphRelationsInvalidationAndIncarnationsAreExplicit();
-  promptMaterializationDoesNotAcknowledgeDelivery();
-  steeringMaterializationKeepsProviderOrderAndVisualIdentity();
-  providerReplacementDerivesRootFromProviderOrder();
-  providerReplacementKeepsOnlyAnExplicitLocalRootFallback();
-  turnRootsAndPagedHistoryStayExplicit();
-  resultsAndListsCorrelate();
-  lateResultsCannotRecreateDeletedTargets();
-  exactRequestTargetsOverridePayloadAddressingAndLifetime();
-  accountFacetsConvergeAndRateLimitPatchesStaySparse();
-  successfulRefreshesRetireInvalidationsAndConfigWritesInvalidate();
-  workspaceConfigReadsRejectOlderResults();
-  catalogResultsMaterializeNaturalEntityKinds();
-  specializedNotificationFamiliesKeepCurrentSemantics();
-  reusedWireIdsRequireExactCurrentNodes();
-  keyedRuntimeNotificationsKeepIndependentCurrentState();
-  turnErrorsUpdateAddressedStateWithoutLosingTheNotice();
-  mcpServerNotificationsKeepCanonicalScope();
-  interactionsAndRemovalKeepLifetime();
-  unknownAndNeutralAreIsolated();
-  lifecycleFactsAndRemovalPreserveThreadHierarchy();
-  childReadCannotEraseSpawnOwnershipOrDisplaceRoot();
-  deletionUnlinksWholeGraph();
-  largeThreadDeletionIsNearLinear();
-  smallHistoryPagesIgnoreUnrelatedGraphCardinality();
-  correlatedThreadReadsPreserveOnlyInterveningLiveState();
-  chosenNameOverlaySurvivesUntilMatchingAcknowledgement();
-  authoritativeReplacementRetiresItemsAndPreservesLocalTail();
-  revertReplacesAuthoritativeHistory();
-  revertBoundariesFenceOldHistoryAndCoalesceNotifications();
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--performance") {
+        longStreamingDeltasStayBoundedInStateAndCost();
+        largeThreadDeletionIsNearLinear();
+        smallHistoryPagesIgnoreUnrelatedGraphCardinality();
+    } else {
+        catalogIsComplete();
+        groupedListsPreserveInterveningAssignments();
+        everyKnownMethodDispatches();
+        nestedEntitiesAndStreamsStayCurrent();
+        streamedTextIsBoundedAndReportsOmission();
+        activeTurnRelationTracksLifecycle();
+        effectiveThreadSettingsConvergeAcrossWireShapes();
+        threadItemPagesMaintainScopedContainmentAndOrder();
+        scopedProviderIdentityCannotCrossParents();
+        rootOrderAndThreadHierarchyAreExplicit();
+        inspectorIndexFollowsProtocolIngestionOrder();
+        agentChildAggregatesTrackEveryReferencingItem();
+        metadataOnlyReadsAndSparseListsPreserveThreadState();
+        forkRelationsFollowTheCurrentSource();
+        semanticDeltasAndHydratedOrderStayCurrent();
+        realtimeNotificationsMaintainOneCurrentSession();
+        hookRunsKeepNestedIdentityAndCurrentOwnership();
+        graphRelationsInvalidationAndIncarnationsAreExplicit();
+        promptMaterializationDoesNotAcknowledgeDelivery();
+        steeringMaterializationKeepsProviderOrderAndVisualIdentity();
+        providerReplacementDerivesRootFromProviderOrder();
+        providerReplacementKeepsOnlyAnExplicitLocalRootFallback();
+        turnRootsAndPagedHistoryStayExplicit();
+        resultsAndListsCorrelate();
+        lateResultsCannotRecreateDeletedTargets();
+        exactRequestTargetsOverridePayloadAddressingAndLifetime();
+        accountFacetsConvergeAndRateLimitPatchesStaySparse();
+        successfulRefreshesRetireInvalidationsAndConfigWritesInvalidate();
+        workspaceConfigReadsRejectOlderResults();
+        catalogResultsMaterializeNaturalEntityKinds();
+        specializedNotificationFamiliesKeepCurrentSemantics();
+        reusedWireIdsRequireExactCurrentNodes();
+        keyedRuntimeNotificationsKeepIndependentCurrentState();
+        turnErrorsUpdateAddressedStateWithoutLosingTheNotice();
+        mcpServerNotificationsKeepCanonicalScope();
+        interactionsAndRemovalKeepLifetime();
+        unknownAndNeutralAreIsolated();
+        lifecycleFactsAndRemovalPreserveThreadHierarchy();
+        childReadCannotEraseSpawnOwnershipOrDisplaceRoot();
+        deletionUnlinksWholeGraph();
+        correlatedThreadReadsPreserveOnlyInterveningLiveState();
+        chosenNameOverlaySurvivesUntilMatchingAcknowledgement();
+        authoritativeReplacementRetiresItemsAndPreservesLocalTail();
+        revertReplacesAuthoritativeHistory();
+        revertBoundariesFenceOldHistoryAndCoalesceNotifications();
+    }
 
-  if (failures != 0) {
-    std::cerr << failures << " nodegraph protocol assertion(s) failed\n";
-    return EXIT_FAILURE;
-  }
-  std::cout << "codexui protocol updater tests passed\n";
-  return EXIT_SUCCESS;
+    if (failures != 0) {
+        std::cerr << failures << " nodegraph protocol assertion(s) failed\n";
+    } else {
+        std::cout << "codexui protocol updater tests passed\n";
+    }
+
+    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

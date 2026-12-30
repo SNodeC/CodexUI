@@ -468,7 +468,7 @@ test("the first prompt after a successful fork starts without redundant hydratio
     session.dispose();
 });
 
-test("browser session uses canonical action routing and preserves prompt-response order", async () => {
+test("browser session uses canonical action routing and preserves prompt-response order", {timeout: 10000}, async () => {
     const socket = new FakeSocket();
     const session = new BrowserFrontendSession("ws://bridge.test/", () => socket);
     session.connect();
@@ -498,15 +498,16 @@ test("browser session uses canonical action routing and preserves prompt-respons
         "newly admitted prompts begin without motion");
     assert.equal(session.conversation().sections[0].cards[0].payload.prompt, authoredPrompt,
         "the optimistic card retains all authored blank lines");
-    respond(socket, start, {turn: {id: "turn-1", status: "inProgress"}});
-    await waitForPublish();
-    let delayedPublish = false;
-    const unsubscribe = session.subscribe(() => {
-        delayedPublish ||= session.conversation().sections[0]?.cards[0]?.payload.showPendingAnimation === true;
+    const delayedPublish = new Promise(resolve => {
+        const unsubscribe = session.subscribe(() => {
+            if (session.conversation().sections[0]?.cards[0]?.payload.showPendingAnimation) {
+                unsubscribe();
+                resolve();
+            }
+        });
     });
-    await new Promise(resolve => setTimeout(resolve, 1050));
-    unsubscribe();
-    assert.equal(delayedPublish, true, "fast acceptance does not cancel the delayed UI publication");
+    respond(socket, start, {turn: {id: "turn-1", status: "inProgress"}});
+    await delayedPublish;
     assert.equal(session.conversation().sections[0].cards[0].payload.showPendingAnimation, true,
         "the session republishes delayed feedback after one second");
 

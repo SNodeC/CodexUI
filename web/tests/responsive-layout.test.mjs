@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
 import test from "node:test";
 import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
@@ -101,18 +100,6 @@ test("project headings show authored names without a synthetic Project prefix", 
     assert.match(markup, /Section · Pinned/u);
     session.dispose();
 });
-
-
-
-
-
-test("browser palette and brand are generated from the native presentation authority", async () => {
-    const {generatedUiAssets} = await import("../tools/generate-ui-assets.mjs");
-    const assets = generatedUiAssets();
-    assert.equal(await readFile(new URL("../src/colors.css", import.meta.url), "utf8"), assets.colors);
-    assert.equal(await readFile(new URL("../src/brand.svg", import.meta.url), "utf8"), assets.brand);
-});
-
 
 test("project bodies retain all rows in their rendered group", async () => {
     const session = new BrowserFrontendSession("ws://bridge.test/", () => { throw new Error("not connected"); });

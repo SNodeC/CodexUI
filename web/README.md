@@ -57,10 +57,13 @@ Verify page/assets delivery, the WSS handshake, controller/observer behavior and
 
 Run these npm commands in the prepared `<browser-build>/web` workspace, not the source directory.
 
-- `npm test` builds TypeScript and runs all presentation, projection, lifecycle, viewport, supporting-surface, and server-render qualification tests.
+- `npm run test:packaging` builds TypeScript and runs the functional presentation, projection, lifecycle, viewport, supporting-surface and server-render tests used in distribution builds.
+- `npm run test:development` builds TypeScript and checks scaling and source consistency.
+- `npm test` builds TypeScript and runs both groups together.
 - `npm run build:app` verifies the production Vite bundle.
 - `npm run qualify:browser` serves that bundle only for the duration of a headless-Chromium responsive, focus, drawer, and target-size qualification.
-- `npm run verify:artifact` proves that the output is non-empty and relocatable below an arbitrary static base path.
-- The web qualification job checks the SDK from AISuite's default branch independently, runs the web suite, records the performance profile, installs the artifact through CMake, and uploads the verified staged tree as `codexui-web`.
+- `npm run release` runs both test groups, profiles presentation, builds the production bundle and qualifies it in Chromium.
+
+Reserve `tests/*.test.mjs` for functional checks that can run during packaging. Put benchmarks, source comparisons and checks that need host services in `tests/*.development.mjs`. Split mixed suites so each case runs in the intended environment.
 
 The authoritative scope and exceptions are in [`../docs/web/contract-1.0.md`](../docs/web/contract-1.0.md#banner).

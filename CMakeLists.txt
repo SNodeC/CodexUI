@@ -14,7 +14,13 @@ include(format)
 include(iwyu)
 
 include(GNUInstallDirs)
-include(CTest)
+option(BUILD_PACKAGING_TESTS "Build functional tests for distribution packages"
+       OFF
+)
+option(BUILD_DEVELOPMENT_TESTS
+       "Build additional development and qualification tests" OFF
+)
+enable_testing()
 find_package(Threads REQUIRED)
 
 option(CODEXUI_NODEGRAPH_ONLY
@@ -22,7 +28,22 @@ option(CODEXUI_NODEGRAPH_ONLY
 )
 
 add_subdirectory(src/codex/nodegraph)
-if(BUILD_TESTING)
+if(BUILD_PACKAGING_TESTS OR BUILD_DEVELOPMENT_TESTS)
+    function(add_graph_tests name)
+        if(BUILD_PACKAGING_TESTS)
+            add_test(NAME ${name} COMMAND ${name}-test)
+            set_tests_properties(${name} PROPERTIES TIMEOUT 50)
+        endif()
+        if(BUILD_DEVELOPMENT_TESTS)
+            add_test(NAME ${name}-performance COMMAND ${name}-test
+                                                      --performance
+            )
+            set_tests_properties(
+                ${name}-performance PROPERTIES TIMEOUT 50 LABELS performance
+            )
+        endif()
+    endfunction()
+
     add_subdirectory(tests/codex/nodegraph)
 endif()
 
@@ -340,7 +361,7 @@ configure_codexui_transports(codex-ui)
 add_subdirectory(src/manager)
 target_link_libraries(codex-ui PRIVATE codexui-profile-window)
 
-if(BUILD_TESTING)
+if(BUILD_PACKAGING_TESTS OR BUILD_DEVELOPMENT_TESTS)
     add_executable(
         codexui-nodegraph-ui-adapter-test
         tests/codex/NodeGraphUiAdapterTest.cpp
@@ -357,11 +378,10 @@ if(BUILD_TESTING)
     target_link_libraries(
         codexui-nodegraph-ui-adapter-test PRIVATE codexui-ui-adapter
     )
-    add_test(NAME codexui-nodegraph-ui-adapter
-             COMMAND codexui-nodegraph-ui-adapter-test
-    )
-    set_tests_properties(codexui-nodegraph-ui-adapter PROPERTIES TIMEOUT 50)
+    add_graph_tests(codexui-nodegraph-ui-adapter)
+endif()
 
+if(BUILD_PACKAGING_TESTS)
     qt_add_executable(
         codexui-nodegraph-conversation-ui-test
         tests/codex/NodeGraphConversationUiTest.cpp
@@ -384,7 +404,9 @@ if(BUILD_TESTING)
         codexui-nodegraph-conversation-ui
         PROPERTIES TIMEOUT 100 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
+endif()
 
+if(BUILD_DEVELOPMENT_TESTS)
     qt_add_executable(
         codexui-nodegraph-thread-pane-ui-test
         tests/codex/NodeGraphThreadPaneUiTest.cpp
@@ -484,7 +506,9 @@ if(BUILD_TESTING)
                 "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${thread_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
         )
     endforeach()
+endif()
 
+if(BUILD_PACKAGING_TESTS)
     add_executable(
         codexui-nodegraph-json-test tests/codex/nodegraph/NodeGraphJsonTest.cpp
     )
@@ -512,7 +536,9 @@ if(BUILD_TESTING)
              COMMAND codexui-protocol-bindings-test
     )
     set_tests_properties(codexui-protocol-bindings PROPERTIES TIMEOUT 50)
+endif()
 
+if(BUILD_DEVELOPMENT_TESTS)
     add_executable(
         codexui-client-runtime-dispatch-test
         tests/codex/ClientRuntimeDispatchTest.cpp
@@ -523,22 +549,31 @@ if(BUILD_TESTING)
              COMMAND codexui-client-runtime-dispatch-test
     )
     set_tests_properties(codexui-client-runtime-dispatch PROPERTIES TIMEOUT 100)
+endif()
 
+if(BUILD_PACKAGING_TESTS OR BUILD_DEVELOPMENT_TESTS)
     add_executable(codexui-stdio-client-test tests/codex/StdioClientTest.cpp)
     target_link_libraries(
         codexui-stdio-client-test PRIVATE codexui-shell-ui Qt6::Network
     )
     add_dependencies(codexui-stdio-client-test codex-ui)
-    foreach(
-        scenario IN
-        ITEMS lifecycle
-              file
-              missing
-              exit
-              escalation
-              managed
-              standalone
-    )
+    set(stdio_scenarios)
+    if(BUILD_PACKAGING_TESTS)
+        list(
+            APPEND
+            stdio_scenarios
+            lifecycle
+            file
+            missing
+            exit
+            managed
+            standalone
+        )
+    endif()
+    if(BUILD_DEVELOPMENT_TESTS)
+        list(APPEND stdio_scenarios escalation)
+    endif()
+    foreach(scenario IN LISTS stdio_scenarios)
         add_test(NAME codexui-stdio-${scenario}
                  COMMAND codexui-stdio-client-test ${scenario}
                          $<TARGET_FILE:codex-ui>
@@ -548,7 +583,9 @@ if(BUILD_TESTING)
                                                  "QT_QPA_PLATFORM=offscreen"
         )
     endforeach()
+endif()
 
+if(BUILD_PACKAGING_TESTS)
     add_executable(
         codexui-pending-request-policy-test
         tests/codex/PendingRequestPolicyTest.cpp
@@ -567,6 +604,24 @@ if(BUILD_TESTING)
     set_tests_properties(codexui-pending-request-policy PROPERTIES TIMEOUT 50)
 
     qt_add_executable(
+        codexui-conversation-item-model-test
+        tests/codex/ConversationItemModelTest.cpp
+    )
+    target_compile_features(
+        codexui-conversation-item-model-test PRIVATE cxx_std_20
+    )
+    target_include_directories(codexui-conversation-item-model-test PRIVATE src)
+    target_link_libraries(
+        codexui-conversation-item-model-test PRIVATE codexui-conversation-ui
+    )
+    add_test(NAME codexui-conversation-item-model
+             COMMAND codexui-conversation-item-model-test
+    )
+    set_tests_properties(codexui-conversation-item-model PROPERTIES TIMEOUT 75)
+endif()
+
+if(BUILD_PACKAGING_TESTS OR BUILD_DEVELOPMENT_TESTS)
+    qt_add_executable(
         codexui-conversation-cards-test tests/codex/ConversationCardsTest.cpp
     )
     target_compile_features(codexui-conversation-cards-test PRIVATE cxx_std_20)
@@ -580,13 +635,9 @@ if(BUILD_TESTING)
         codexui-conversation-cards-test PRIVATE codexui-conversation-ui
                                                 codexui-ui-adapter
     )
-    add_test(NAME codexui-conversation-cards
-             COMMAND codexui-conversation-cards-test
-    )
-    set_tests_properties(
-        codexui-conversation-cards PROPERTIES TIMEOUT 175 ENVIRONMENT
-                                              "QT_QPA_PLATFORM=offscreen"
-    )
+endif()
+
+if(BUILD_PACKAGING_TESTS)
     foreach(markdown_dpr IN ITEMS 1 1.25 1.5 2)
         string(REPLACE "." "_" markdown_dpr_name "${markdown_dpr}")
         set(markdown_test "codexui-markdown-selection-dpr-${markdown_dpr_name}")
@@ -602,6 +653,16 @@ if(BUILD_TESTING)
                 "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${markdown_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough;CODEXUI_MARKDOWN_SELECTION_TESTS=1"
         )
     endforeach()
+endif()
+
+if(BUILD_DEVELOPMENT_TESTS)
+    add_test(NAME codexui-conversation-cards
+             COMMAND codexui-conversation-cards-test
+    )
+    set_tests_properties(
+        codexui-conversation-cards PROPERTIES TIMEOUT 175 ENVIRONMENT
+                                              "QT_QPA_PLATFORM=offscreen"
+    )
     foreach(command_output_style IN ITEMS Fusion Breeze)
         string(TOLOWER "${command_output_style}" command_output_style_name)
         foreach(command_output_dpr IN ITEMS 1 1.25 1.5 2)
@@ -626,22 +687,6 @@ if(BUILD_TESTING)
             )
         endforeach()
     endforeach()
-
-    qt_add_executable(
-        codexui-conversation-item-model-test
-        tests/codex/ConversationItemModelTest.cpp
-    )
-    target_compile_features(
-        codexui-conversation-item-model-test PRIVATE cxx_std_20
-    )
-    target_include_directories(codexui-conversation-item-model-test PRIVATE src)
-    target_link_libraries(
-        codexui-conversation-item-model-test PRIVATE codexui-conversation-ui
-    )
-    add_test(NAME codexui-conversation-item-model
-             COMMAND codexui-conversation-item-model-test
-    )
-    set_tests_properties(codexui-conversation-item-model PROPERTIES TIMEOUT 75)
 
     qt_add_executable(
         codexui-conversation-virtualization-test
@@ -725,7 +770,9 @@ if(BUILD_TESTING)
             )
         endforeach()
     endforeach()
+endif()
 
+if(BUILD_PACKAGING_TESTS)
     qt_add_executable(
         codexui-prompt-spelling-test tests/codex/PromptSpellCheckingTest.cpp
     )
@@ -757,6 +804,59 @@ if(BUILD_TESTING)
         )
     endforeach()
 
+    qt_add_executable(
+        codexui-timestamp-presentation-test
+        tests/codex/TimestampPresentationTest.cpp
+    )
+    target_link_libraries(
+        codexui-timestamp-presentation-test PRIVATE codexui-middle-ui
+    )
+    target_compile_definitions(
+        codexui-timestamp-presentation-test
+        PRIVATE
+            CODEXUI_PRESENTATION_CONTRACT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/frontend-presentation.json"
+    )
+    foreach(timing_dpr IN ITEMS 1 1.25 1.5 2)
+        string(REPLACE "." "_" timing_dpr_name "${timing_dpr}")
+        add_test(NAME codexui-timestamps-dpr-${timing_dpr_name}
+                 COMMAND codexui-timestamp-presentation-test
+        )
+        set_tests_properties(
+            codexui-timestamps-dpr-${timing_dpr_name}
+            PROPERTIES
+                TIMEOUT
+                150
+                ENVIRONMENT
+                "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${timing_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
+        )
+    endforeach()
+
+    qt_add_executable(
+        codexui-async-questions-test tests/codex/AsyncQuestionsTest.cpp
+    )
+    configure_codexui_target(codexui-async-questions-test)
+    target_compile_definitions(
+        codexui-async-questions-test
+        PRIVATE
+            CODEXUI_ASYNC_QUESTIONS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/async-questions.json"
+    )
+    foreach(question_dpr IN ITEMS 1 1.25 1.5 2)
+        string(REPLACE "." "_" question_dpr_name "${question_dpr}")
+        add_test(NAME codexui-async-questions-dpr-${question_dpr_name}
+                 COMMAND codexui-async-questions-test
+        )
+        set_tests_properties(
+            codexui-async-questions-dpr-${question_dpr_name}
+            PROPERTIES
+                TIMEOUT
+                100
+                ENVIRONMENT
+                "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${question_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
+        )
+    endforeach()
+endif()
+
+if(BUILD_DEVELOPMENT_TESTS)
     qt_add_executable(
         codexui-application-layout-test tests/codex/EstablishedUiUxTest.cpp
     )
@@ -805,36 +905,12 @@ if(BUILD_TESTING)
                    ENVIRONMENT
                    "QT_QPA_PLATFORM=offscreen"
     )
+endif()
 
+if(BUILD_PACKAGING_TESTS OR BUILD_DEVELOPMENT_TESTS)
     qt_add_executable(
         codexui-inspector-graph-test tests/codex/NodeGraphInspectorUiTest.cpp
     )
-    qt_add_executable(
-        codexui-timestamp-presentation-test
-        tests/codex/TimestampPresentationTest.cpp
-    )
-    target_link_libraries(
-        codexui-timestamp-presentation-test PRIVATE codexui-middle-ui
-    )
-    target_compile_definitions(
-        codexui-timestamp-presentation-test
-        PRIVATE
-            CODEXUI_PRESENTATION_CONTRACT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/frontend-presentation.json"
-    )
-    foreach(timing_dpr IN ITEMS 1 1.25 1.5 2)
-        string(REPLACE "." "_" timing_dpr_name "${timing_dpr}")
-        add_test(NAME codexui-timestamps-dpr-${timing_dpr_name}
-                 COMMAND codexui-timestamp-presentation-test
-        )
-        set_tests_properties(
-            codexui-timestamps-dpr-${timing_dpr_name}
-            PROPERTIES
-                TIMEOUT
-                150
-                ENVIRONMENT
-                "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${timing_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
-        )
-    endforeach()
     target_compile_features(codexui-inspector-graph-test PRIVATE cxx_std_20)
     target_include_directories(codexui-inspector-graph-test PRIVATE src)
     target_link_libraries(
@@ -850,11 +926,37 @@ if(BUILD_TESTING)
                 PkgConfig::LIBGIT2
                 Qt6::Widgets
     )
+endif()
+
+if(BUILD_PACKAGING_TESTS)
     add_test(NAME codexui-inspector-graph COMMAND codexui-inspector-graph-test)
     set_tests_properties(
         codexui-inspector-graph PROPERTIES TIMEOUT 75 ENVIRONMENT
                                            "QT_QPA_PLATFORM=offscreen"
     )
+    foreach(inspector_dpr IN ITEMS 1 1.25 1.5 2)
+        string(REPLACE "." "_" inspector_dpr_name "${inspector_dpr}")
+        set(inspector_geometry_name
+            "codexui-inspector-geometry-dpr-${inspector_dpr_name}"
+        )
+        add_test(NAME ${inspector_geometry_name}
+                 COMMAND codexui-inspector-graph-test --geometry
+                         ${inspector_dpr}
+        )
+        set_tests_properties(
+            ${inspector_geometry_name}
+            PROPERTIES
+                TIMEOUT
+                75
+                LABELS
+                "geometry;qt;inspector"
+                ENVIRONMENT
+                "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${inspector_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
+        )
+    endforeach()
+endif()
+
+if(BUILD_DEVELOPMENT_TESTS)
     foreach(inspector_dpr IN ITEMS 1 1.25 1.5 2)
         string(REPLACE "." "_" inspector_dpr_name "${inspector_dpr}")
         set(inspector_benchmark_name
@@ -873,23 +975,6 @@ if(BUILD_TESTING)
                 TRUE
                 LABELS
                 "performance;qt;inspector"
-                ENVIRONMENT
-                "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${inspector_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
-        )
-        set(inspector_geometry_name
-            "codexui-inspector-geometry-dpr-${inspector_dpr_name}"
-        )
-        add_test(NAME ${inspector_geometry_name}
-                 COMMAND codexui-inspector-graph-test --geometry
-                         ${inspector_dpr}
-        )
-        set_tests_properties(
-            ${inspector_geometry_name}
-            PROPERTIES
-                TIMEOUT
-                75
-                LABELS
-                "geometry;qt;inspector"
                 ENVIRONMENT
                 "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${inspector_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
         )
@@ -912,30 +997,6 @@ if(BUILD_TESTING)
     )
 
     qt_add_executable(
-        codexui-async-questions-test tests/codex/AsyncQuestionsTest.cpp
-    )
-    configure_codexui_target(codexui-async-questions-test)
-    target_compile_definitions(
-        codexui-async-questions-test
-        PRIVATE
-            CODEXUI_ASYNC_QUESTIONS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/async-questions.json"
-    )
-    foreach(question_dpr IN ITEMS 1 1.25 1.5 2)
-        string(REPLACE "." "_" question_dpr_name "${question_dpr}")
-        add_test(NAME codexui-async-questions-dpr-${question_dpr_name}
-                 COMMAND codexui-async-questions-test
-        )
-        set_tests_properties(
-            codexui-async-questions-dpr-${question_dpr_name}
-            PROPERTIES
-                TIMEOUT
-                100
-                ENVIRONMENT
-                "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${question_dpr};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough"
-        )
-    endforeach()
-
-    qt_add_executable(
         codexui-shell-integration-test tests/codex/ShellIntegrationTest.cpp
     )
     configure_codexui_target(codexui-shell-integration-test)
@@ -947,7 +1008,6 @@ if(BUILD_TESTING)
         codexui-shell-integration PROPERTIES TIMEOUT 900 ENVIRONMENT
                                              "QT_QPA_PLATFORM=offscreen"
     )
-
 endif()
 
 install(

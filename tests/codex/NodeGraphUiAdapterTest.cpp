@@ -3736,41 +3736,47 @@ bool frontendPresentationContractIsShared() {
 } // namespace
 } // namespace codexui::codex::ui
 
-int main() {
-  using namespace codexui::codex::ui;
-  bool passed = true;
-  passed &= activeTurnLifecycleUsesCurrentAuthority();
-  passed &= genericActivityDetailPreservesUtf8Boundaries();
-  passed &= tokenUsageUsesAccountAndSelectedThreadSnapshots();
-  passed &= tokenUsageProjectionAggregatesAvailableThreads();
-  passed &= projectsCanonicalTurnStructureAndRoot();
-  passed &= projectsEveryLoadedItemInCanonicalOrder();
-  passed &= completeHistoryRetainsCanonicalItemOrder();
-  passed &= completeHistoryProjectionScalesLinearly();
-  passed &= projectsCanonicalAgentActivityLifecycle();
-  passed &= boundedOptimisticPromptAdoptsProviderOrderInPlace();
-  passed &= controllerAndObserverShareProviderConversationOrder();
-  passed &= loadedSteeringPromptsKeepCanonicalOrder();
-  passed &= projectsCanonicalRowsThroughOneDelta();
-  passed &= projectsExactPromptMaterialization();
-  passed &= projectsExactRowPlacementAndNeighbors();
-  passed &= ordersStructuralRowsByCanonicalDependencies();
-  passed &= routesRelationsIncrementallyAndTurnReordersAuthoritatively();
-  passed &= preservesThreadRootsAndExactChildTargets();
-  passed &= threadActionsRemainAvailableAcrossLineage();
-  passed &= rejectsRetiredThreadIncarnationsAtEveryProjectionBoundary();
-  passed &= preservesReadinessActivityAndProviderPaginationSemantics();
-  passed &= projectsHistoryRequestLifecycleFromTheGraph();
-  passed &= pendingRequestsPreserveExactGraphAuthority();
-  passed &= pendingRequestOwnershipFollowsExactAncestry();
-  passed &= pendingRequestProjectionWorkIsQuantitativelyBounded();
-  passed &= provisionalTurnRequiresTypedAdmittedPrompt();
-  passed &= structuredPlanPresenceAndEffectiveStatusAreCanonical();
-  passed &= projectsBoundedInspectorPagesFromCanonicalGraph();
-  passed &= settingsDraftLifetimeFollowsSemanticIncarnations();
-  passed &= frontendPresentationContractIsShared();
-  passed &= threadDefaultsStayInherited();
-  if (passed)
-    std::cout << "NodeGraph UI adapter tests passed\n";
-  return passed ? EXIT_SUCCESS : EXIT_FAILURE;
+int main(int argc, char** argv) {
+    using namespace codexui::codex::ui;
+    bool passed = true;
+    if (argc == 2 && std::string_view(argv[1]) == "--performance") {
+        passed &= tokenUsageProjectionAggregatesAvailableThreads();
+        passed &= completeHistoryProjectionScalesLinearly();
+        passed &= pendingRequestProjectionWorkIsQuantitativelyBounded();
+    } else {
+        passed &= activeTurnLifecycleUsesCurrentAuthority();
+        passed &= genericActivityDetailPreservesUtf8Boundaries();
+        passed &= tokenUsageUsesAccountAndSelectedThreadSnapshots();
+        passed &= projectsCanonicalTurnStructureAndRoot();
+        passed &= projectsEveryLoadedItemInCanonicalOrder();
+        passed &= completeHistoryRetainsCanonicalItemOrder();
+        passed &= projectsCanonicalAgentActivityLifecycle();
+        passed &= boundedOptimisticPromptAdoptsProviderOrderInPlace();
+        passed &= controllerAndObserverShareProviderConversationOrder();
+        passed &= loadedSteeringPromptsKeepCanonicalOrder();
+        passed &= projectsCanonicalRowsThroughOneDelta();
+        passed &= projectsExactPromptMaterialization();
+        passed &= projectsExactRowPlacementAndNeighbors();
+        passed &= ordersStructuralRowsByCanonicalDependencies();
+        passed &= routesRelationsIncrementallyAndTurnReordersAuthoritatively();
+        passed &= preservesThreadRootsAndExactChildTargets();
+        passed &= threadActionsRemainAvailableAcrossLineage();
+        passed &= rejectsRetiredThreadIncarnationsAtEveryProjectionBoundary();
+        passed &= preservesReadinessActivityAndProviderPaginationSemantics();
+        passed &= projectsHistoryRequestLifecycleFromTheGraph();
+        passed &= pendingRequestsPreserveExactGraphAuthority();
+        passed &= pendingRequestOwnershipFollowsExactAncestry();
+        passed &= provisionalTurnRequiresTypedAdmittedPrompt();
+        passed &= structuredPlanPresenceAndEffectiveStatusAreCanonical();
+        passed &= projectsBoundedInspectorPagesFromCanonicalGraph();
+        passed &= settingsDraftLifetimeFollowsSemanticIncarnations();
+        passed &= frontendPresentationContractIsShared();
+        passed &= threadDefaultsStayInherited();
+    }
+
+    if (passed) {
+        std::cout << "NodeGraph UI adapter tests passed\n";
+    }
+
+    return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }

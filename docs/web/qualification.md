@@ -60,22 +60,13 @@ Production accounting is +326/-326 lines (net 0), including the palette/brand ge
 
 ## Verification gates
 
-### Accepted timing policy — 2026-09-22
+### Distribution and development coverage
 
-The owner accepted the outstanding elapsed-time overruns as non-blocking.
-CI sets `CODEXUI_TIMING_POLICY=report`: native elapsed-time assertions (including
-graph scaling comparisons), the browser model profile and production-browser
-qualification still measure the same workloads against the same limits, but
-report timing overruns as warnings. Without this setting they remain strict.
-Native CI uses verbose CTest output so accepted overruns and measurements remain
-visible even when a test passes. This is an explicit acceptance of timing risk,
-not evidence that an overrun was fixed or that interaction is universally lag-free.
+Distribution jobs run the native functional suite with `BUILD_PACKAGING_TESTS=ON` and `BUILD_DEVELOPMENT_TESTS=OFF`, plus `npm run test:packaging` in the browser workspace. Functional completion timeouts remain active. The performance workloads and source comparisons below belong to development qualification.
 
-Correctness, completion timeouts, residency/memory bounds, work counts,
-layout/style counts, identity, focus, anchors and artifact checks still fail CI.
-Functional predicates remain mandatory even when combined with timing
-comparisons. No blanket `continue-on-error` is applied to a suite containing
-correctness checks.
+Enable both native options and run `npm test` for the combined test suites. The standalone browser release also runs profiling and Chromium qualification. Leave `CODEXUI_TIMING_POLICY` unset for strict timing checks. Historical measurements that used `CODEXUI_TIMING_POLICY=report` recorded elapsed-time overruns as warnings.
+
+The full local qualification inventory includes the following checks.
 
 - Generated protocol names, operation maps, and source-schema digest match the
   checked-in C++ protocol.
@@ -163,12 +154,7 @@ Hydration was exactly two layout/style passes in every sample; streaming was
 exactly one; idle and the semantic settings no-op were exactly zero. These are
 local regression gates, not portable hardware performance claims.
 
-CI runs functional checks on Node 22 and runs qualification on Node 24.20.0
-and Chrome for Testing 152.0.7977.82. Those exact versions are held stable for
-comparisons; they do not pin SNode.C or AISuite, which both follow `master`.
-The profile prints its Node version and browser qualification prints the actual
-Chromium version. Timing limits are unchanged; runner timing still needs to be
-distinguished from semantic failures.
+Distribution packages use a pinned Node 22 toolchain and the frozen AISuite frontend SDK. The historical qualification below used Node 24.20.0 and Chrome for Testing 152.0.7977.82 for comparisons. The profile prints its Node version and browser qualification prints the actual Chromium version.
 
 On 2026-09-22 the hosted runner moved from Node 24.20.0 / Chrome 152.0.7977.82
 to Node 24.21.0 / Chrome 153.0.8010.52 between two successive commits.
