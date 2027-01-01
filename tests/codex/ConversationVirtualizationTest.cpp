@@ -5779,22 +5779,32 @@ bool keyboardNavigationAndViewIsolation() {
     const int readingPosition = second.verticalScrollBar()->value();
     const bool autoScroll = second.hasAutoScroll();
 
-    const QPoint global = textViewport->mapToGlobal(point);
-    QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), QPointF(global), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
-    QApplication::sendEvent(textViewport, &press);
-    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), QPointF(global), Qt::RightButton, Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(textViewport, &release);
+    const auto selectsWithoutScrolling = [&](QWidget* target, QPoint local, Qt::MouseButton button) {
+        second.selectionModel()->clearSelection();
+        const QPoint global = target->mapToGlobal(local);
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(local), QPointF(global), button, button, Qt::NoModifier);
+        QApplication::sendEvent(target, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(local), QPointF(global), button, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &release);
 
-    // Qt can reveal the pressed row after the double-click interval.
-    const bool moved = waitUntil(
-        [&] {
-            return second.verticalScrollBar()->value() != readingPosition;
-        },
-        QApplication::doubleClickInterval() + 250);
-    result &= expect(!moved && readingPosition > 0 && second.hasAutoScroll() == autoScroll && !selectedText.isEmpty() &&
-                         body->textCursor().selectedText() == selectedText &&
-                         second.selectionModel()->isSelected(second.conversationModel()->index(0)),
+        // Qt can reveal the pressed row after the double-click interval.
+        const bool moved = waitUntil(
+            [&] {
+                return second.verticalScrollBar()->value() != readingPosition;
+            },
+            QApplication::doubleClickInterval() + 250);
+
+        return !moved && readingPosition > 0 && second.hasAutoScroll() == autoScroll &&
+               second.selectionModel()->isSelected(second.conversationModel()->index(0));
+    };
+    result &= expect(selectsWithoutScrolling(textViewport, point, Qt::RightButton) && !selectedText.isEmpty() &&
+                         body->textCursor().selectedText() == selectedText,
                      "right-clicking selected text preserves the reading position and selects the row");
+
+    const QPoint padding(tallCard->x() + 1, second.viewport()->rect().center().y());
+    result &= expect(second.viewport()->childAt(padding) == tallCard &&
+                         selectsWithoutScrolling(tallCard, tallCard->mapFrom(second.viewport(), padding), Qt::LeftButton),
+                     "left-clicking the padding of a partially visible card selects it without scrolling");
 
     second.scrollTo(second.conversationModel()->index(7),
                     QAbstractItemView::PositionAtCenter);

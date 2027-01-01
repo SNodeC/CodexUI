@@ -3737,7 +3737,7 @@ void ConversationView::mousePressEvent(QMouseEvent* event) {
     window()->setAttribute(Qt::WA_KeyboardFocusChange, false);
 
     const bool autoScroll = hasAutoScroll();
-    setAutoScroll(autoScroll && event->button() != Qt::RightButton);
+    setAutoScroll(false);
     QAbstractItemView::mousePressEvent(event);
     setAutoScroll(autoScroll);
 
