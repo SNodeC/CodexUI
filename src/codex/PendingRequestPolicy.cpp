@@ -526,7 +526,7 @@ bool validAnswers(const nlohmann::json &request,
     const bool allowsOther =
         options.empty() || question.value("isOther", false);
     return std::ranges::all_of(*values, [&](const nlohmann::json& value) {
-        return value.is_string() && !value.get_ref<const std::string&>().empty() && value.get_ref<const std::string&>().size() <= 4096 &&
+        return value.is_string() && !value.get_ref<const std::string&>().empty() &&
                (allowsOther || std::ranges::any_of(options, [&](const nlohmann::json& option) {
                     return option.at("label") == value;
                 }));

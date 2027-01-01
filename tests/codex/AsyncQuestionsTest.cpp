@@ -155,6 +155,22 @@ namespace {
                       "decline is not an implicit answer");
             }
         }
+
+        const auto request = PendingRequestPolicy::asyncQuestionRequest(fixture["cases"][0]["questions"]);
+        const std::string suffix = "\né";
+        for (const auto& bytes : fixture.at("answerByteLengths")) {
+            const auto answer = std::string(bytes.get<std::size_t>() - suffix.size(), 'x') + suffix;
+            const PendingRequestSubmission submission{"submit", {{"0", {{"answers", {answer}}}}}};
+
+            const auto wire = PendingRequestPolicy::asyncQuestionAnswer(request, submission, "question");
+            const auto replies = questionReplies(wire.value_or(""));
+            check(replies.size() == 1 && replies.front().answer == answer, "async reply preserves " + bytes.dump() + " UTF-8 bytes");
+
+            const auto response = PendingRequestPolicy::responseForSubmission(PendingRequestKind::UserInput, request, submission);
+            const auto* result = response ? std::get_if<nlohmann::json>(&*response) : nullptr;
+            check(result && result->at("answers") == submission.input, "blocking reply preserves " + bytes.dump() + " UTF-8 bytes");
+        }
+
         check(PendingRequestPolicy::asyncQuestionRequest(nlohmann::json::array({{{"title", std::string(4097, 'x')}}})).is_null(),
               "oversized title is bounded");
         check(PendingRequestPolicy::asyncQuestionRequest(
@@ -197,7 +213,7 @@ namespace {
         const auto wire = PendingRequestPolicy::asyncQuestionAnswer(
             PendingRequestPolicy::asyncQuestionRequest(questions), {"submit", answers}, "question");
         check(wire && wire->size() > 1048576 && questionReplies(*wire).size() == 32,
-              "maximum supported free-text answers preserve every explicit link");
+              "large free-text answers preserve every explicit link");
         return;
     }
 

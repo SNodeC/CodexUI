@@ -22,14 +22,14 @@ for (const entry of fixture.cases) {
     });
 }
 
-test("async question requests and answers remain bounded and require exactly one explicit answer per question", () => {
+test("async questions retain request limits and require exactly one explicit answer per question", () => {
     for (const questions of [Array.from({length: 65}, () => ({title: "Question"})),
         [{title: "x".repeat(4097)}], [{title: "Question", options: Array(65).fill("choice")}],
         [{title: "Question", options: ["ü".repeat(2049)]}]]) {
         assert.equal(asyncQuestionRequest(questions), null);
     }
     const request = asyncQuestionRequest(fixture.cases[0].questions);
-    for (const input of [{}, {0: {answers: []}}, {0: {answers: ["Approve", "Hold"]}},
+    for (const input of [{}, {0: {answers: []}}, {0: {answers: [""]}}, {0: {answers: ["Approve", "Hold"]}},
         {0: {answers: ["Hold"]}, 1: {answers: ["unexpected"]}}]) {
         assert.equal(asyncQuestionAnswer(request, {choice: "submit", input}, "question"), undefined);
     }
@@ -64,6 +64,36 @@ test("async questions render an Answer action and reuse the existing form with r
         assert.doesNotMatch(dialog, />Decline<|Return unsupported/u);
     } finally { session.dispose(); }
 });
+
+for (const bytes of fixture.answerByteLengths) {
+    const suffix = "\né";
+    const answer = "x".repeat(bytes - Buffer.byteLength(suffix)) + suffix;
+    const submission = {choice: "submit", input: {0: {answers: [answer]}}};
+
+    test(`async reply preserves ${bytes} UTF-8 bytes`, async () => {
+        const {socket, session, card, key} = await setup();
+        try {
+            assert.equal(await session.answerQuestion(card, key, submission), true);
+            const steer = requests(socket, "turn/steer").at(-1);
+            assert.equal(questionReplies(steer.payload.params.input[0].text)[0].answer, answer);
+        } finally {
+            session.dispose();
+        }
+    });
+
+    test(`blocking reply preserves ${bytes} UTF-8 bytes`, async () => {
+        const {socket, session, card} = await setup();
+        try {
+            socket.receive(appserver({jsonrpc: "2.0", id: 77, method: "item/tool/requestUserInput",
+                params: {threadId: "questions", turnId: "turn", isBlocking: true, ...card.payload.questionRequest}}));
+            const [request] = session.model.pendingRequestPresentations().values();
+            assert.equal(session.resolvePending(request, submission), true);
+            assert.deepEqual(socket.sent.at(-1).payload, {jsonrpc: "2.0", id: 77, result: {answers: submission.input}});
+        } finally {
+            session.dispose();
+        }
+    });
+}
 
 for (const active of [true, false]) {
     test(`a chosen async answer uses ordinary ${active ? "steering" : "turn start"} without resolving a server request`, async () => {
@@ -191,7 +221,7 @@ for (const active of [true, false]) {
     });
 }
 
-test("maximum supported free-text replies round-trip without an invented wire-size restriction", () => {
+test("large free-text replies round-trip without an invented wire-size restriction", () => {
     const questions = Array.from({length: 32}, () => ({title: "\u0001".repeat(4096)}));
     const input = Object.fromEntries(questions.map((_, index) => [String(index), {answers: ["\u0002".repeat(4096)]}]));
     const wire = asyncQuestionAnswer(asyncQuestionRequest(questions), {choice: "submit", input}, "question");

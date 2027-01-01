@@ -304,7 +304,6 @@ function validAnswers(raw: unknown, answers: unknown): boolean {
         const choices = Array.isArray(question.options) ? question.options : [];
         const allowsOther = choices.length === 0 || question.isOther === true;
         return answer.answers.every(value => typeof value === "string" && value.length > 0
-            && utf8Prefix(value, 4096) === undefined
             && (allowsOther || choices.some(choice => choice.label === value)));
     });
 }

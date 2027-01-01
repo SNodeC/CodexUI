@@ -1,4 +1,5 @@
 {
+  "answerByteLengths": [4095, 4096, 4097, 8192],
   "cases": [
     {
       "id": "choice",
